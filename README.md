@@ -48,6 +48,8 @@ Upload a CSV containing `date`, `description`, and `amount` columns (common alia
 
 Imports are categorized by the locally installed free Ollama model (`llama3.2:1b`). It receives only merchant descriptions, runs entirely on this computer, and returns categories such as Restaurants, Groceries, Fitness & gym, Clothing, and Entertainment. If Ollama is unavailable, Ledger uses local merchant rules instead, so imports never fail.
 
+When a user manually changes an imported transaction's category, Ledger saves that correction in the `learned_categories` table. On future imports, an exact normalized merchant-description match uses the user's learned category before built-in merchant rules or Ollama. Learned categories are scoped to each user and remain available even if the original transaction is deleted. This first version matches normalized full descriptions; broader merchant-name matching can be added separately.
+
 Start Ollama before importing if it is not already running:
 
 ```powershell

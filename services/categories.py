@@ -31,10 +31,30 @@ def merchant_rule_matches(words: str, marker: str) -> bool:
     marker = normalize_description(marker)
     if len(marker) <= 3:
         return (
-            re.search(rf"(?<![a-z0-9]){re.escape(marker)}(?![a-z0-9])", words)
-            is not None
+                re.search(rf"(?<![a-z0-9]){re.escape(marker)}(?![a-z0-9])", words)
+                is not None
         )
     return marker in words
+
+
+def remember_category(con, user_id: int, description: str, category: str) -> None:
+    """Persist a user's manual merchant-category correction."""
+    merchant_key = normalize_description(description)
+    if not merchant_key or category not in CATEGORIES:
+        return
+    con.execute(
+        """
+        INSERT INTO learned_categories (
+            user_id, merchant_key, original_description, category
+        )
+        VALUES (?, ?, ?, ?)
+            ON CONFLICT(user_id, merchant_key) DO UPDATE SET
+            original_description=excluded.original_description,
+                                                      category=excluded.category,
+                                                      updated_at=CURRENT_TIMESTAMP
+        """,
+        (user_id, merchant_key, description.strip(), category),
+    )
 
 
 def category_for(description: str) -> str:
@@ -56,7 +76,7 @@ def category_for(description: str) -> str:
 
 
 def categorize_descriptions(
-    descriptions, user_id=None, db_factory=None, urlopen_func=urlopen
+        descriptions, user_id=None, db_factory=None, urlopen_func=urlopen
 ):
     """
     Combine prior corrections and merchant rules before asking Ollama for unknown merchants.
@@ -72,17 +92,30 @@ def categorize_descriptions(
         return []
     if user_id and db_factory:
         with db_factory() as con:
+            learned_rows = con.execute(
+                "SELECT merchant_key, category FROM learned_categories WHERE user_id=?",
+                (user_id,),
+            ).fetchall()
             prior = con.execute(
                 "SELECT description, category FROM transactions WHERE user_id=?",
                 (user_id,),
             ).fetchall()
         learned = {
+            row["merchant_key"]: row["category"]
+            for row in learned_rows
+            if row["category"] in CATEGORIES
+        }
+        # Retain the existing exact-description history fallback for older data.
+        prior_categories = {
             normalize_description(row["description"]): row["category"]
             for row in prior
             if row["category"] in CATEGORIES
         }
         fallback = [
-            learned.get(normalize_description(description), category)
+            learned.get(
+                normalize_description(description),
+                prior_categories.get(normalize_description(description), category),
+            )
             for description, category in zip(descriptions, fallback)
         ]
     unknown = [index for index, category in enumerate(fallback) if category == "Other"]

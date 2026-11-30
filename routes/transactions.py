@@ -6,6 +6,7 @@ from urllib.parse import parse_qs, quote_plus
 
 from config.settings import CATEGORIES
 from routes.http import redirect, not_found
+from services.categories import remember_category
 from services.transactions import delete_transaction_ids
 from templates.views import page, render_fragment, render_template
 from utils.formatting import cents, form, form_values, money
@@ -53,6 +54,16 @@ def handle_transaction_action(path: str, method: str, env: dict, start, db, user
         if parts[2] == "edit" and method == "POST":
             values = form(env)
             try:
+                new_category = values["category"]
+                # Learn only an explicit category correction, not an unchanged
+                # category or an AI-generated/imported prediction.
+                if new_category != transaction["category"]:
+                    remember_category(
+                        con,
+                        user["id"],
+                        transaction["description"],
+                        new_category,
+                    )
                 con.execute(
                     """
                     UPDATE transactions
@@ -64,7 +75,7 @@ def handle_transaction_action(path: str, method: str, env: dict, start, db, user
                         values["occurred_on"],
                         values["description"].strip(),
                         cents(values["amount"]),
-                        values["category"],
+                        new_category,
                         values["kind"],
                         transaction_id,
                         user["id"],
@@ -141,7 +152,7 @@ def handle_history(env: dict, start, db, user):
                 WHERE user_id=?
                   AND (occurred_on LIKE ? OR description LIKE ?)
                 ORDER BY occurred_on DESC, id DESC
-                LIMIT ? OFFSET ?
+                    LIMIT ? OFFSET ?
                 """,
                 (user["id"], term, term, page_size, (page_number - 1) * page_size),
             ).fetchall()
@@ -155,7 +166,7 @@ def handle_history(env: dict, start, db, user):
                 FROM transactions
                 WHERE user_id=?
                 ORDER BY occurred_on DESC, id DESC
-                LIMIT ? OFFSET ?
+                    LIMIT ? OFFSET ?
                 """,
                 (user["id"], page_size, (page_number - 1) * page_size),
             ).fetchall()
@@ -246,7 +257,7 @@ def handle_recurring_action(path: str, method: str, env: dict, start, db, user):
                         today.year + (today.month == 12),
                         today.month % 12 + 1,
                         day,
-                    )
+                        )
                 con.execute(
                     """
                     UPDATE recurring_rules

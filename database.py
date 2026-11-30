@@ -44,6 +44,18 @@ CREATE TABLE IF NOT EXISTS transactions (
     UNIQUE(user_id, import_key)
 );
 
+CREATE TABLE IF NOT EXISTS learned_categories (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    merchant_key TEXT NOT NULL,
+    original_description TEXT NOT NULL,
+    category TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    UNIQUE(user_id, merchant_key)
+);
+
 CREATE TABLE IF NOT EXISTS recurring_rules (
     id INTEGER PRIMARY KEY,
     user_id INTEGER NOT NULL,
@@ -59,6 +71,9 @@ CREATE TABLE IF NOT EXISTS recurring_rules (
 
 CREATE INDEX IF NOT EXISTS idx_transactions_user_date
 ON transactions(user_id, occurred_on);
+
+CREATE INDEX IF NOT EXISTS idx_learned_categories_user
+ON learned_categories(user_id);
 """
 
 
