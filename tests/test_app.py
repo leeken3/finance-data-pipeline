@@ -108,8 +108,8 @@ def test_amex_payment_is_not_an_expense():
 def test_merchant_rules_are_exported_and_editable():
     assert "shaw" in MERCHANT_RULES["Bills"]
     assert (
-        "COCO" in MERCHANT_RULES["Restaurants"]
-        or "coco fresh" in MERCHANT_RULES["Restaurants"]
+            "COCO" in MERCHANT_RULES["Restaurants"]
+            or "coco fresh" in MERCHANT_RULES["Restaurants"]
     )
 
 
@@ -174,10 +174,10 @@ def test_bulk_delete_only_removes_selected_user_transactions(tmp_path, monkeypat
         ).lastrowid
         assert delete_transaction_ids(con, user_id, [first]) == 1
         assert (
-            con.execute(
-                "SELECT id FROM transactions WHERE user_id=?", (user_id,)
-            ).fetchone()["id"]
-            == second
+                con.execute(
+                    "SELECT id FROM transactions WHERE user_id=?", (user_id,)
+                ).fetchone()["id"]
+                == second
         )
 
 
@@ -235,10 +235,10 @@ def test_recurring_entry_can_be_edited_and_deleted(tmp_path, monkeypatch):
 
     with app.db() as con:
         assert (
-            con.execute(
-                "SELECT * FROM recurring_rules WHERE id=?", (rule_id,)
-            ).fetchone()
-            is None
+                con.execute(
+                    "SELECT * FROM recurring_rules WHERE id=?", (rule_id,)
+                ).fetchone()
+                is None
         )
 
 
@@ -298,10 +298,10 @@ def test_delete_selected_route_removes_checked_transactions(tmp_path, monkeypatc
     app.app(env, lambda status, headers: response.append((status, headers)))
     with app.db() as con:
         assert (
-            con.execute(
-                "SELECT COUNT(*) FROM transactions WHERE user_id=?", (user_id,)
-            ).fetchone()[0]
-            == 0
+                con.execute(
+                    "SELECT COUNT(*) FROM transactions WHERE user_id=?", (user_id,)
+                ).fetchone()[0]
+                == 0
         )
 
 
@@ -312,10 +312,10 @@ def test_database_initializes(tmp_path, monkeypatch):
     initialize()
     with db() as con:
         assert (
-            con.execute("SELECT name FROM sqlite_master WHERE name='users'").fetchone()[
-                0
-            ]
-            == "users"
+                con.execute("SELECT name FROM sqlite_master WHERE name='users'").fetchone()[
+                    0
+                ]
+                == "users"
         )
 
 
@@ -345,18 +345,85 @@ def test_transaction_can_be_updated_and_deleted(tmp_path, monkeypatch):
             ("Correct merchant", "Groceries", transaction_id, user_id),
         )
         assert (
-            con.execute(
-                "SELECT category FROM transactions WHERE id=?", (transaction_id,)
-            ).fetchone()["category"]
-            == "Groceries"
+                con.execute(
+                    "SELECT category FROM transactions WHERE id=?", (transaction_id,)
+                ).fetchone()["category"]
+                == "Groceries"
         )
         con.execute(
             "DELETE FROM transactions WHERE id=? AND user_id=?",
             (transaction_id, user_id),
         )
         assert (
-            con.execute(
-                "SELECT * FROM transactions WHERE id=?", (transaction_id,)
-            ).fetchone()
-            is None
+                con.execute(
+                    "SELECT * FROM transactions WHERE id=?", (transaction_id,)
+                ).fetchone()
+                is None
         )
+
+
+def test_learned_category_overrides_rules_and_is_user_specific(tmp_path, monkeypatch):
+    import app
+    from services.categories import remember_category
+
+    monkeypatch.setattr(app, "DB_PATH", tmp_path / "ledger.db")
+    app.initialize()
+    with app.db() as con:
+        first_user = con.execute(
+            "INSERT INTO users(email,password_hash) VALUES('first@example.com','hash')"
+        ).lastrowid
+        second_user = con.execute(
+            "INSERT INTO users(email,password_hash) VALUES('second@example.com','hash')"
+        ).lastrowid
+        remember_category(con, first_user, "SHAW CABLESYSTEMS", "Restaurants")
+
+    # Learned preference takes precedence over the built-in Bills merchant rule.
+    assert app.categorize_descriptions(["SHAW CABLESYSTEMS"], first_user) == [
+        "Restaurants"
+    ]
+    # The correction is private to the user who made it.
+    assert app.categorize_descriptions(["SHAW CABLESYSTEMS"], second_user) == [
+        "Bills"
+    ]
+
+
+def test_manual_transaction_category_edit_is_remembered(tmp_path, monkeypatch):
+    import app
+
+    monkeypatch.setattr(app, "DB_PATH", tmp_path / "ledger.db")
+    app.initialize()
+    with app.db() as con:
+        user_id = con.execute(
+            "INSERT INTO users(email,password_hash) VALUES('learner@example.com','hash')"
+        ).lastrowid
+        transaction_id = con.execute(
+            """INSERT INTO transactions(
+                user_id,occurred_on,description,amount_cents,category,kind,source
+            ) VALUES(?,?,?,?,?,?,?)""",
+            (user_id, "2026-11-01", "SHAW CABLESYSTEMS", 11722, "Bills", "expense", "card import"),
+        ).lastrowid
+        token = app.session(con, user_id)
+
+    payload = (
+        f"occurred_on=2026-11-01&description=SHAW+CABLESYSTEMS&amount=117.22&"
+        f"category=Restaurants&kind=expense"
+    ).encode()
+    env = {
+        "PATH_INFO": f"/transactions/{transaction_id}/edit",
+        "REQUEST_METHOD": "POST",
+        "wsgi.input": io.BytesIO(payload),
+        "CONTENT_LENGTH": str(len(payload)),
+        "HTTP_COOKIE": f"expense_session={token}",
+    }
+    app.app(env, lambda status, headers: None)
+
+    with app.db() as con:
+        learned = con.execute(
+            "SELECT category FROM learned_categories WHERE user_id=? AND merchant_key=?",
+            (user_id, "shaw cablesystems"),
+        ).fetchone()
+        assert learned["category"] == "Restaurants"
+
+    assert app.categorize_descriptions(["SHAW CABLESYSTEMS"], user_id) == [
+        "Restaurants"
+    ]
