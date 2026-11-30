@@ -15,55 +15,72 @@ from utils.formatting import cents, form, form_values, money
 def handle_transaction_action(path: str, method: str, env: dict, start, db, user):
     """
     Handle individual edit/delete routes and bulk deletion.
-
-    :param path: The request path.
-    :param method: The HTTP method (e.g., "GET", "POST").
-    :param env: The WSGI environment dictionary.
-    :param start: The WSGI start_response callable.
-    :param db: The database connection.
-    :param user: The user information.
-    :return: A WSGI response.
     """
     if path == "/transactions/delete-selected" and method == "POST":
         values = form_values(env)
         ids = [
-            int(value) for value in values.get("transaction_ids", []) if value.isdigit()
+            int(value)
+            for value in values.get("transaction_ids", [])
+            if value.isdigit()
         ]
+
         if ids:
             with db() as con:
                 delete_transaction_ids(con, user["id"], ids)
+
         return redirect(start, "/transactions")
 
     parts = path.strip("/").split("/")
-    if len(parts) != 3 or not parts[1].isdigit() or parts[2] not in ("edit", "delete"):
+
+    if (
+            len(parts) != 3
+            or not parts[1].isdigit()
+            or parts[2] not in ("edit", "delete")
+    ):
         return not_found(start)
+
     transaction_id = int(parts[1])
+
     with db() as con:
         transaction = con.execute(
             "SELECT * FROM transactions WHERE id=? AND user_id=?",
             (transaction_id, user["id"]),
         ).fetchone()
+
         if not transaction:
             return not_found(start)
+
         if parts[2] == "delete" and method == "POST":
             con.execute(
                 "DELETE FROM transactions WHERE id=? AND user_id=?",
                 (transaction_id, user["id"]),
             )
             return redirect(start, "/transactions")
+
         if parts[2] == "edit" and method == "POST":
             values = form(env)
+
             try:
+                # Validate every submitted field before changing either
+                # the transaction or the learned merchant category.
+                occurred_on = values["occurred_on"]
+                description = values["description"].strip()
+                amount_cents = cents(values["amount"])
                 new_category = values["category"]
-                # Learn only an explicit category correction, not an unchanged
-                # category or an AI-generated/imported prediction.
-                if new_category != transaction["category"]:
-                    remember_category(
-                        con,
-                        user["id"],
-                        transaction["description"],
-                        new_category,
-                    )
+                kind = values["kind"]
+
+                date.fromisoformat(occurred_on)
+
+                if not description:
+                    raise ValueError("Description cannot be empty")
+
+                if new_category not in CATEGORIES:
+                    raise ValueError("Invalid category")
+
+                if kind not in ("expense", "income"):
+                    raise ValueError("Invalid transaction type")
+
+                # Apply the transaction edit first.
                 con.execute(
                     """
                     UPDATE transactions
@@ -72,17 +89,32 @@ def handle_transaction_action(path: str, method: str, env: dict, start, db, user
                     WHERE id=? AND user_id=?
                     """,
                     (
-                        values["occurred_on"],
-                        values["description"].strip(),
-                        cents(values["amount"]),
+                        occurred_on,
+                        description,
+                        amount_cents,
                         new_category,
-                        values["kind"],
+                        kind,
                         transaction_id,
                         user["id"],
                     ),
                 )
+
+                # Only remember an explicit category correction.
+                # Use the NEW description so that changing the description
+                # and category together teaches the correct merchant.
+                if new_category != transaction["category"]:
+                    remember_category(
+                        con,
+                        user["id"],
+                        description,
+                        new_category,
+                    )
+
             except (KeyError, ValueError):
+                # Invalid submissions leave both the transaction and
+                # learned category memory unchanged.
                 pass
+
             return redirect(start, "/transactions")
 
     categories = "".join(
@@ -93,6 +125,7 @@ def handle_transaction_action(path: str, method: str, env: dict, start, db, user
         )
         for category in CATEGORIES
     )
+
     kinds = "".join(
         render_fragment(
             "partial_option_value.html",
@@ -102,6 +135,7 @@ def handle_transaction_action(path: str, method: str, env: dict, start, db, user
         )
         for kind in ("expense", "income")
     )
+
     body = render_template(
         "edit_transaction.html",
         occurred_on=transaction["occurred_on"],
@@ -110,6 +144,7 @@ def handle_transaction_action(path: str, method: str, env: dict, start, db, user
         kinds=kinds,
         categories=categories,
     )
+
     start("200 OK", [("Content-Type", "text/html; charset=utf-8")])
     return [page("Edit transaction", body, user)]
 
@@ -117,25 +152,22 @@ def handle_transaction_action(path: str, method: str, env: dict, start, db, user
 def handle_history(env: dict, start, db, user):
     """
     Render paginated, searchable transaction history.
-
-    :param env: The WSGI environment dictionary.
-    :param start: The WSGI start_response callable.
-    :param db: The database connection.
-    :param user: The user information.
-    :return: A WSGI response containing the transaction history page.
     """
     query = parse_qs(env.get("QUERY_STRING", ""))
     search = query.get("q", [""])[0].strip()
+
     try:
         page_number = int(query.get("page", ["1"])[0])
     except (TypeError, ValueError):
         page_number = 1
+
     page_number = max(1, page_number)
     page_size = 25
 
     with db() as con:
         if search:
             term = f"%{search}%"
+
             count = con.execute(
                 """
                 SELECT COUNT(*)
@@ -145,6 +177,7 @@ def handle_history(env: dict, start, db, user):
                 """,
                 (user["id"], term, term),
             ).fetchone()[0]
+
             rows = con.execute(
                 """
                 SELECT *
@@ -154,12 +187,21 @@ def handle_history(env: dict, start, db, user):
                 ORDER BY occurred_on DESC, id DESC
                     LIMIT ? OFFSET ?
                 """,
-                (user["id"], term, term, page_size, (page_number - 1) * page_size),
+                (
+                    user["id"],
+                    term,
+                    term,
+                    page_size,
+                    (page_number - 1) * page_size,
+                ),
             ).fetchall()
+
         else:
             count = con.execute(
-                "SELECT COUNT(*) FROM transactions WHERE user_id=?", (user["id"],)
+                "SELECT COUNT(*) FROM transactions WHERE user_id=?",
+                (user["id"],),
             ).fetchone()[0]
+
             rows = con.execute(
                 """
                 SELECT *
@@ -168,18 +210,29 @@ def handle_history(env: dict, start, db, user):
                 ORDER BY occurred_on DESC, id DESC
                     LIMIT ? OFFSET ?
                 """,
-                (user["id"], page_size, (page_number - 1) * page_size),
+                (
+                    user["id"],
+                    page_size,
+                    (page_number - 1) * page_size,
+                ),
             ).fetchall()
 
     total_pages = max(1, (count + page_size - 1) // page_size)
     page_number = min(page_number, total_pages)
+
     search_param = f"&q={quote_plus(search)}" if search else ""
+
     body = render_template(
         "history.html",
         search_value=escape(search),
         rows=render_history_rows(rows),
-        pagination=render_pagination(total_pages, page_number, search_param),
+        pagination=render_pagination(
+            total_pages,
+            page_number,
+            search_param,
+        ),
     )
+
     start("200 OK", [("Content-Type", "text/html; charset=utf-8")])
     return [page("History", body, user)]
 
@@ -187,11 +240,6 @@ def handle_history(env: dict, start, db, user):
 def handle_recurring_history(env: dict, start, db, user):
     """
     Render all automatic monthly entries for the current user.
-
-    :param env: The WSGI environment dictionary.
-    :param start: The WSGI start_response callable.
-    :param db: The database connection.
-    :param user: The user information.
     """
     with db() as con:
         rows = con.execute(
@@ -208,6 +256,7 @@ def handle_recurring_history(env: dict, start, db, user):
         "recurring_history.html",
         rows=render_recurring_rows(rows),
     )
+
     start("200 OK", [("Content-Type", "text/html; charset=utf-8")])
     return [page("Automatic Monthly Entries", body, user)]
 
@@ -215,25 +264,24 @@ def handle_recurring_history(env: dict, start, db, user):
 def handle_recurring_action(path: str, method: str, env: dict, start, db, user):
     """
     Edit or delete an automatic monthly entry.
-
-    :param path: The request path.
-    :param method: The HTTP method (e.g., "GET", "POST").
-    :param env: The WSGI environment dictionary.
-    :param start: The WSGI start_response callable.
-    :param db: The database connection.
-    :param user: The user information.
-    :return: A WSGI response.
     """
     parts = path.strip("/").split("/")
-    if len(parts) != 3 or not parts[1].isdigit() or parts[2] not in ("edit", "delete"):
+
+    if (
+            len(parts) != 3
+            or not parts[1].isdigit()
+            or parts[2] not in ("edit", "delete")
+    ):
         return not_found(start)
 
     rule_id = int(parts[1])
+
     with db() as con:
         rule = con.execute(
             "SELECT * FROM recurring_rules WHERE id=? AND user_id=?",
             (rule_id, user["id"]),
         ).fetchone()
+
         if not rule:
             return not_found(start)
 
@@ -246,18 +294,36 @@ def handle_recurring_action(path: str, method: str, env: dict, start, db, user):
 
         if parts[2] == "edit" and method == "POST":
             values = form(env)
+
             try:
                 day = int(values["day"])
+
                 if not 1 <= day <= 28:
                     raise ValueError("Day must be between 1 and 28")
+
+                if values["category"] not in CATEGORIES:
+                    raise ValueError("Invalid category")
+
+                if values["kind"] not in ("expense", "income"):
+                    raise ValueError("Invalid transaction type")
+
+                description = values["description"].strip()
+
+                if not description:
+                    raise ValueError("Description cannot be empty")
+
+                amount_cents = cents(values["amount"])
+
                 today = date.today()
                 due = date(today.year, today.month, day)
+
                 if due < today:
                     due = date(
                         today.year + (today.month == 12),
                         today.month % 12 + 1,
                         day,
                         )
+
                 con.execute(
                     """
                     UPDATE recurring_rules
@@ -266,8 +332,8 @@ def handle_recurring_action(path: str, method: str, env: dict, start, db, user):
                     WHERE id=? AND user_id=?
                     """,
                     (
-                        values["description"].strip(),
-                        cents(values["amount"]),
+                        description,
+                        amount_cents,
                         values["category"],
                         values["kind"],
                         day,
@@ -276,8 +342,10 @@ def handle_recurring_action(path: str, method: str, env: dict, start, db, user):
                         user["id"],
                     ),
                 )
+
             except (KeyError, ValueError):
                 pass
+
             return redirect(start, "/transactions/recurring")
 
     categories = "".join(
@@ -288,6 +356,7 @@ def handle_recurring_action(path: str, method: str, env: dict, start, db, user):
         )
         for category in CATEGORIES
     )
+
     kinds = "".join(
         render_fragment(
             "partial_option_value.html",
@@ -297,6 +366,7 @@ def handle_recurring_action(path: str, method: str, env: dict, start, db, user):
         )
         for kind in ("expense", "income")
     )
+
     body = render_template(
         "edit_recurring.html",
         description=escape(rule["description"]),
@@ -306,6 +376,7 @@ def handle_recurring_action(path: str, method: str, env: dict, start, db, user):
         day=rule["day_of_month"],
         delete_action=f"/recurring/{rule_id}/delete",
     )
+
     start("200 OK", [("Content-Type", "text/html; charset=utf-8")])
     return [page("Edit Automatic Monthly Entry", body, user)]
 
@@ -313,9 +384,6 @@ def handle_recurring_action(path: str, method: str, env: dict, start, db, user):
 def render_recurring_rows(rows) -> str:
     """
     Render a list of recurring rows.
-
-    :param rows: A list of recurring rule rows from the database.
-    :return: A string containing the rendered HTML for the recurring rows.
     """
     if not rows:
         return render_fragment(
@@ -323,6 +391,7 @@ def render_recurring_rows(rows) -> str:
             columns="8",
             message="No automatic monthly entries.",
         )
+
     return "".join(
         render_fragment(
             "partial_recurring_row.html",
@@ -343,13 +412,14 @@ def render_recurring_rows(rows) -> str:
 def render_history_rows(rows) -> str:
     """
     Render a list of transaction history rows.
-    :param rows: A list of transaction history rows from the database.
-    :return: A string containing the rendered HTML for the transaction history rows.
     """
     if not rows:
         return render_fragment(
-            "partial_empty.html", columns="7", message="No matching transactions."
+            "partial_empty.html",
+            columns="7",
+            message="No matching transactions.",
         )
+
     return "".join(
         render_fragment(
             "partial_history_row.html",
@@ -368,14 +438,10 @@ def render_history_rows(rows) -> str:
 def render_pagination(total_pages: int, current_page: int, search_param: str) -> str:
     """
     Render pagination links for transaction history.
-
-    :param total_pages: The total number of pages available.
-    :param current_page: The current page number being viewed.
-    :param search_param: The search query parameter to include in pagination links.
-    :return: A string containing the rendered HTML for pagination links.
     """
     if total_pages <= 1:
         return ""
+
     links = "".join(
         render_fragment(
             "partial_page_link.html",
@@ -385,4 +451,5 @@ def render_pagination(total_pages: int, current_page: int, search_param: str) ->
         )
         for number in range(1, total_pages + 1)
     )
+
     return render_fragment("partial_pagination.html", links=links)
