@@ -131,3 +131,16 @@ def contribution_year(con, user_id: int, year: int):
         "SELECT * FROM yearly_contributions WHERE user_id=? AND year=?",
         (user_id, year),
     ).fetchone()
+
+
+def contribution_history(con, user_id: int, year: int):
+    """Return all TFSA and RRSP contribution entries for a selected year."""
+    return con.execute(
+        """
+        SELECT id, occurred_on, account, institution, amount_cents
+        FROM contribution_entries
+        WHERE user_id=? AND substr(occurred_on,1,4)=?
+        ORDER BY occurred_on DESC, id DESC
+        """,
+        (user_id, str(year)),
+    ).fetchall()

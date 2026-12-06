@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import date
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import parse_qs
 from urllib.request import urlopen
@@ -18,6 +17,8 @@ from routes.http import redirect, not_found
 from routes.imports import handle_import
 from routes.static import handle_static
 from routes.transactions import (
+    handle_contribution_action,
+    handle_contribution_update,
     handle_history,
     handle_recurring_action,
     handle_recurring_history,
@@ -244,58 +245,10 @@ def app(env, start):
             return [b"Invalid target expense"]
 
     if path == "/contributions" and method == "POST":
-        values = form(env)
-        contribution_year_value = date.today().year
-        try:
-            contribution_year_value = int(values["year"])
-            account = values["account"]
-            operation = values["operation"]
-            if account not in ("tfsa", "rrsp") or operation not in ("room", "contribution"):
-                raise ValueError("Invalid contribution update")
+        return handle_contribution_update(env, start, db, user)
 
-            def signed_cents(value):
-                cleaned = value.replace("$", "").replace(",", "").strip()
-                return int(Decimal(cleaned) * 100)
-
-            with db() as con:
-                existing = con.execute(
-                    "SELECT * FROM yearly_contributions WHERE user_id=? AND year=?",
-                    (user["id"], contribution_year_value),
-                ).fetchone()
-                current = {
-                    "tfsa_contributions_cents": existing["tfsa_contributions_cents"] if existing else 0,
-                    "tfsa_room_cents": existing["tfsa_room_cents"] if existing else 0,
-                    "rrsp_contributions_cents": existing["rrsp_contributions_cents"] if existing else 0,
-                    "rrsp_room_cents": existing["rrsp_room_cents"] if existing else 0,
-                }
-                if operation == "room":
-                    room = signed_cents(values["amount"])
-                    if room < 0:
-                        raise ValueError("Room cannot be negative")
-                    current[f"{account}_room_cents"] = room
-                else:
-                    current[f"{account}_contributions_cents"] += signed_cents(values["amount"])
-
-                con.execute(
-                    """
-                    INSERT INTO yearly_contributions
-                    (user_id, year, tfsa_contributions_cents, tfsa_room_cents,
-                     rrsp_contributions_cents, rrsp_room_cents)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(user_id, year) DO UPDATE SET
-                      tfsa_contributions_cents=excluded.tfsa_contributions_cents,
-                      tfsa_room_cents=excluded.tfsa_room_cents,
-                      rrsp_contributions_cents=excluded.rrsp_contributions_cents,
-                      rrsp_room_cents=excluded.rrsp_room_cents
-                    """,
-                    (user["id"], contribution_year_value,
-                     current["tfsa_contributions_cents"], current["tfsa_room_cents"],
-                     current["rrsp_contributions_cents"], current["rrsp_room_cents"]),
-                )
-                con.commit()
-        except (KeyError, ValueError, InvalidOperation):
-            pass
-        return redirect(start, f"/?tab=contributions&year={contribution_year_value}")
+    if path.startswith("/contributions/"):
+        return handle_contribution_action(path, method, env, start, db, user)
 
     if path == "/import" and method == "POST":
         return handle_import(env, start, db, user, categorize_descriptions)

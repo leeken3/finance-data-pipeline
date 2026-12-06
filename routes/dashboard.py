@@ -8,6 +8,7 @@ from urllib.parse import parse_qs
 from services.categories import user_category_colors, user_category_names
 from services.dashboard import (
     category_totals,
+    contribution_history,
     contribution_year,
     period_totals,
     recent_transactions,
@@ -99,6 +100,7 @@ def handle_dashboard(env: dict, start, db, user, notice=None):
         year_categories = yearly_category_totals(con, user["id"], period[:4])
         year_series = yearly_expense_series(con, user["id"], period[:4])
         contribution = contribution_year(con, user["id"], int(period[:4]))
+        contribution_rows = contribution_history(con, user["id"], int(period[:4]))
         preference = con.execute(
             "SELECT target_expense_cents FROM dashboard_preferences WHERE user_id=?",
             (user["id"],),
@@ -149,6 +151,7 @@ def handle_dashboard(env: dict, start, db, user, notice=None):
         "tfsa_room": money(contribution["tfsa_room_cents"] if contribution else 0),
         "rrsp_contributions": money(contribution["rrsp_contributions_cents"] if contribution else 0),
         "rrsp_room": money(contribution["rrsp_room_cents"] if contribution else 0),
+        "contribution_entry_rows": render_contribution_history_rows(contribution_rows),
     }
     template_name = {"overview": "yearly_overview.html", "contributions": "yearly_contributions.html", "monthly": "monthly_statements.html"}[tab]
     body = render_template(template_name, **context)
@@ -336,4 +339,27 @@ def render_recent_rows(recent) -> str:
             amount=money(row["amount_cents"]),
         )
         for row in recent
+    )
+
+
+def render_contribution_history_rows(rows) -> str:
+    """Render a list of yearly TFSA/RRSP contribution entries."""
+    if not rows:
+        return render_fragment(
+            "partial_empty.html",
+            columns="5",
+            message="No contribution entries for this year.",
+        )
+
+    return "".join(
+        render_fragment(
+            "partial_contribution_row.html",
+            id=row["id"],
+            occurred_on=row["occurred_on"],
+            account=escape(row["account"].upper()),
+            institution=escape(row["institution"]),
+            amount=money(row["amount_cents"]),
+            amount_class="income" if row["amount_cents"] >= 0 else "expense",
+        )
+        for row in rows
     )

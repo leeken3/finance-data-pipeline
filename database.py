@@ -80,6 +80,18 @@ CREATE TABLE IF NOT EXISTS yearly_contributions (
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS contribution_entries (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    account TEXT NOT NULL CHECK(account IN ('tfsa','rrsp')),
+    occurred_on TEXT NOT NULL,
+    institution TEXT NOT NULL,
+    amount_cents INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS dashboard_preferences (
     user_id INTEGER PRIMARY KEY,
     target_expense_cents INTEGER NOT NULL DEFAULT 0,
@@ -110,6 +122,9 @@ ON transactions(user_id, occurred_on);
 
 CREATE INDEX IF NOT EXISTS idx_learned_categories_user
 ON learned_categories(user_id);
+
+CREATE INDEX IF NOT EXISTS idx_contribution_entries_user_date
+ON contribution_entries(user_id, occurred_on);
 """
 
 

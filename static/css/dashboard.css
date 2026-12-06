@@ -51,6 +51,7 @@
 .contribution-input span { color:var(--muted); font-weight:800 }
 .contribution-input input { min-width:150px; margin:0; flex:1 }
 .contribution-input button { width:auto; flex:0 0 auto; margin:0; white-space:nowrap; padding:9px 10px; font-size:12px }
+.contribution-history-actions { white-space:nowrap }
 .period-picker {
   position:relative;
   width:250px;

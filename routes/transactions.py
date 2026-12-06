@@ -1,6 +1,7 @@
 """Transaction history, edit, and deletion routes."""
 
 from datetime import date
+from decimal import Decimal, InvalidOperation
 from html import escape
 from urllib.parse import parse_qs, quote_plus
 
@@ -464,3 +465,213 @@ def render_pagination(total_pages: int, current_page: int, search_param: str) ->
     )
 
     return render_fragment("partial_pagination.html", links=links)
+
+
+def handle_contribution_update(env: dict, start, db, user):
+    """Create contribution entries or update yearly TFSA/RRSP room values."""
+    values = form(env)
+    contribution_year_value = date.today().year
+
+    try:
+        contribution_year_value = int(values["year"])
+        account = values["account"]
+        operation = values["operation"]
+
+        if account not in ("tfsa", "rrsp") or operation not in ("room", "contribution"):
+            raise ValueError("Invalid contribution update")
+
+        with db() as con:
+            if operation == "room":
+                room_cents = _signed_cents(values["amount"])
+                if room_cents < 0:
+                    raise ValueError("Room cannot be negative")
+
+                _sync_yearly_contribution_totals(con, user["id"], contribution_year_value)
+                con.execute(
+                    f"""
+                    UPDATE yearly_contributions
+                    SET {account}_room_cents=?
+                    WHERE user_id=? AND year=?
+                    """,
+                    (room_cents, user["id"], contribution_year_value),
+                )
+            else:
+                occurred_on = values["occurred_on"]
+                institution = values["institution"].strip()
+                amount_cents = _signed_cents(values["amount"])
+
+                occurred_date = date.fromisoformat(occurred_on)
+                if occurred_date.year != contribution_year_value:
+                    raise ValueError("Contribution date must match selected year")
+                if not institution:
+                    raise ValueError("Institution is required")
+
+                con.execute(
+                    """
+                    INSERT INTO contribution_entries (
+                        user_id, account, occurred_on, institution, amount_cents
+                    )
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (user["id"], account, occurred_on, institution, amount_cents),
+                )
+                _sync_yearly_contribution_totals(con, user["id"], contribution_year_value)
+
+            con.commit()
+    except (KeyError, ValueError, InvalidOperation):
+        pass
+
+    return redirect(start, f"/?tab=contributions&year={contribution_year_value}")
+
+
+def handle_contribution_action(path: str, method: str, env: dict, start, db, user):
+    """Edit or delete a TFSA/RRSP contribution entry."""
+    parts = path.strip("/").split("/")
+
+    if len(parts) != 3 or not parts[1].isdigit() or parts[2] not in ("edit", "delete"):
+        return not_found(start)
+
+    entry_id = int(parts[1])
+
+    with db() as con:
+        entry = con.execute(
+            """
+            SELECT id, account, occurred_on, institution, amount_cents
+            FROM contribution_entries
+            WHERE id=? AND user_id=?
+            """,
+            (entry_id, user["id"]),
+        ).fetchone()
+
+        if not entry:
+            return not_found(start)
+
+        if parts[2] == "delete" and method == "POST":
+            year = int(entry["occurred_on"][:4])
+            con.execute(
+                "DELETE FROM contribution_entries WHERE id=? AND user_id=?",
+                (entry_id, user["id"]),
+            )
+            _sync_yearly_contribution_totals(con, user["id"], year)
+            con.commit()
+            return redirect(start, f"/?tab=contributions&year={year}")
+
+        if parts[2] == "edit" and method == "POST":
+            values = form(env)
+
+            try:
+                old_year = int(entry["occurred_on"][:4])
+                account = values["account"]
+                occurred_on = values["occurred_on"]
+                institution = values["institution"].strip()
+                amount_cents = _signed_cents(values["amount"])
+
+                if account not in ("tfsa", "rrsp"):
+                    raise ValueError("Invalid contribution type")
+
+                new_date = date.fromisoformat(occurred_on)
+                if not institution:
+                    raise ValueError("Institution is required")
+
+                con.execute(
+                    """
+                    UPDATE contribution_entries
+                    SET account=?, occurred_on=?, institution=?, amount_cents=?,
+                        updated_at=CURRENT_TIMESTAMP
+                    WHERE id=? AND user_id=?
+                    """,
+                    (
+                        account,
+                        occurred_on,
+                        institution,
+                        amount_cents,
+                        entry_id,
+                        user["id"],
+                    ),
+                )
+
+                _sync_yearly_contribution_totals(con, user["id"], old_year)
+                if new_date.year != old_year:
+                    _sync_yearly_contribution_totals(con, user["id"], new_date.year)
+
+                con.commit()
+                return redirect(start, f"/?tab=contributions&year={new_date.year}")
+            except (KeyError, ValueError, InvalidOperation):
+                pass
+
+            return redirect(start, f"/contributions/{entry_id}/edit")
+
+    accounts = "".join(
+        render_fragment(
+            "partial_option_value.html",
+            value=account,
+            selected=" selected" if account == entry["account"] else "",
+            label=account.upper(),
+        )
+        for account in ("tfsa", "rrsp")
+    )
+
+    body = render_template(
+        "edit_contribution.html",
+        occurred_on=entry["occurred_on"],
+        accounts=accounts,
+        institution=escape(entry["institution"]),
+        amount=f"{entry['amount_cents'] / 100:.2f}",
+        delete_action=f"/contributions/{entry_id}/delete",
+    )
+    start("200 OK", [("Content-Type", "text/html; charset=utf-8")])
+    return [page("Edit contribution entry", body, user)]
+
+
+def _signed_cents(value: str) -> int:
+    cleaned = value.replace("$", "").replace(",", "").strip()
+    return int(Decimal(cleaned) * 100)
+
+
+def _sync_yearly_contribution_totals(con, user_id: int, year: int) -> None:
+    year_text = str(year)
+    totals = {"tfsa": 0, "rrsp": 0}
+    for row in con.execute(
+        """
+        SELECT account, COALESCE(SUM(amount_cents), 0) AS total
+        FROM contribution_entries
+        WHERE user_id=? AND substr(occurred_on,1,4)=?
+        GROUP BY account
+        """,
+        (user_id, year_text),
+    ).fetchall():
+        totals[row["account"]] = row["total"]
+
+    existing = con.execute(
+        """
+        SELECT tfsa_room_cents, rrsp_room_cents
+        FROM yearly_contributions
+        WHERE user_id=? AND year=?
+        """,
+        (user_id, year),
+    ).fetchone()
+
+    tfsa_room = existing["tfsa_room_cents"] if existing else 0
+    rrsp_room = existing["rrsp_room_cents"] if existing else 0
+
+    con.execute(
+        """
+        INSERT INTO yearly_contributions
+        (user_id, year, tfsa_contributions_cents, tfsa_room_cents,
+         rrsp_contributions_cents, rrsp_room_cents)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id, year) DO UPDATE SET
+          tfsa_contributions_cents=excluded.tfsa_contributions_cents,
+          tfsa_room_cents=excluded.tfsa_room_cents,
+          rrsp_contributions_cents=excluded.rrsp_contributions_cents,
+          rrsp_room_cents=excluded.rrsp_room_cents
+        """,
+        (
+            user_id,
+            year,
+            totals["tfsa"],
+            tfsa_room,
+            totals["rrsp"],
+            rrsp_room,
+        ),
+    )
