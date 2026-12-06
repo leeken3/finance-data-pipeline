@@ -1,10 +1,10 @@
 <!-- Month Column Partial -->
 
-<div class="month-column">
+<div class="month-column{{over_class}}">
   <div class="column-value">
     {{amount}}
   </div>
-  <div class="column" data-height="{{height}}">
+  <div class="column" data-height="{{height}}" data-amount-cents="{{amount_cents}}" {{tooltip_attr}}>
   </div>
   <span>
     {{month}}

@@ -1,0 +1,29 @@
+<h2 class="history-title">
+  Categories
+</h2>
+<form class="category-add-form" method="post" action="/categories/add">
+  <input name="name" placeholder="New category name" required>
+  <button class="category-add-button" type="submit">
+    Add a Category
+  </button>
+</form>
+<form id="category-delete-form" method="post" action="/categories/delete-selected">
+  <div class="bulk-actions">
+    <button id="category-delete-selected" type="submit" class="delete-button" disabled>
+      Delete Selected
+    </button>
+  </div>
+  <table>
+    <tr>
+      <th>
+        <input id="category-header-check" type="checkbox" aria-label="Select all categories">
+      </th>
+      <th>
+        Category
+      </th>
+      <th>
+      </th>
+    </tr>
+    {{rows}}
+  </table>
+</form>

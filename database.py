@@ -69,6 +69,42 @@ CREATE TABLE IF NOT EXISTS recurring_rules (
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS yearly_contributions (
+    user_id INTEGER NOT NULL,
+    year INTEGER NOT NULL,
+    tfsa_contributions_cents INTEGER NOT NULL DEFAULT 0,
+    tfsa_room_cents INTEGER NOT NULL DEFAULT 0,
+    rrsp_contributions_cents INTEGER NOT NULL DEFAULT 0,
+    rrsp_room_cents INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, year),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS dashboard_preferences (
+    user_id INTEGER PRIMARY KEY,
+    target_expense_cents INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS user_categories (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    color TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    UNIQUE(user_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS user_category_state (
+    user_id INTEGER PRIMARY KEY,
+    seeded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_categories_user
+ON user_categories(user_id);
+
 CREATE INDEX IF NOT EXISTS idx_transactions_user_date
 ON transactions(user_id, occurred_on);
 

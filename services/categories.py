@@ -7,6 +7,82 @@ from urllib.request import Request, urlopen
 from config.merchant_rules import MERCHANT_RULES
 from config.settings import CATEGORIES, OLLAMA_MODEL, OLLAMA_URL
 
+DEFAULT_CATEGORY_COLORS = [
+    "#e76f51", "#d94841", "#2a9d8f", "#9b5de5", "#f15bb5", "#277da1",
+    "#f4a261", "#6a4c93", "#43aa8b", "#f3722c", "#577590", "#8ab17d",
+    "#4d908e", "#bc6c25", "#7b61a8", "#3a86ff", "#ff006e", "#118ab2",
+]
+
+
+def ensure_user_categories(con, user_id: int) -> None:
+    """Seed the default category set for a user exactly once."""
+    seeded = con.execute(
+        "SELECT 1 FROM user_category_state WHERE user_id=?",
+        (user_id,),
+    ).fetchone()
+    if seeded:
+        return
+    existing = con.execute(
+        "SELECT COUNT(*) AS count FROM user_categories WHERE user_id=?",
+        (user_id,),
+    ).fetchone()["count"]
+    if not existing:
+        con.executemany(
+            "INSERT INTO user_categories(user_id,name,color) VALUES(?,?,?)",
+            [
+                (user_id, name, DEFAULT_CATEGORY_COLORS[index % len(DEFAULT_CATEGORY_COLORS)])
+                for index, name in enumerate(CATEGORIES)
+            ],
+        )
+    con.execute("INSERT OR IGNORE INTO user_category_state(user_id) VALUES(?)", (user_id,))
+
+
+def user_category_name_set(con, user_id: int) -> set[str]:
+    return {row["name"] for row in user_category_rows(con, user_id)}
+
+
+def user_category_colors(con, user_id: int) -> dict[str, str]:
+    return {row["name"]: row["color"] for row in user_category_rows(con, user_id)}
+
+
+def user_category_rows(con, user_id: int):
+    ensure_user_categories(con, user_id)
+    return con.execute(
+        "SELECT * FROM user_categories WHERE user_id=? ORDER BY name COLLATE NOCASE",
+        (user_id,),
+    ).fetchall()
+
+
+def user_category_names(con, user_id: int):
+    return [row["name"] for row in user_category_rows(con, user_id)]
+
+
+def next_available_category_color(used_colors: set[str]) -> str:
+    """Return a distinct color not currently used by the user."""
+    for color in DEFAULT_CATEGORY_COLORS:
+        if color not in used_colors:
+            return color
+
+    # Keep generating deterministic HSL colors and pick the first free one.
+    # Multiple saturation/lightness bands make collisions practically impossible.
+    for saturation, lightness in ((65, 52), (70, 48), (60, 56), (75, 50)):
+        for hue in range(360):
+            candidate = f"hsl({hue} {saturation}% {lightness}%)"
+            if candidate not in used_colors:
+                return candidate
+
+    raise ValueError("No available category colors remain")
+
+
+def add_user_category(con, user_id: int, name: str):
+    rows = user_category_rows(con, user_id)
+    used = {row["color"] for row in rows}
+    color = next_available_category_color(used)
+    return con.execute(
+        "INSERT INTO user_categories(user_id,name,color) VALUES(?,?,?)",
+        (user_id, name, color),
+    ).lastrowid
+
 
 # Common prefixes added by banks and card processors.
 TRANSACTION_PREFIXES = (
@@ -117,8 +193,9 @@ def merchant_rule_matches(words: str, marker: str) -> bool:
 def remember_category(con, user_id: int, description: str, category: str) -> None:
     """Persist a user's manual merchant-category correction."""
     merchant_key = normalize_merchant_key(description)
+    allowed_categories = user_category_name_set(con, user_id)
 
-    if not merchant_key or category not in CATEGORIES:
+    if not merchant_key or category not in allowed_categories:
         return
 
     con.execute(
@@ -160,12 +237,14 @@ def categorize_descriptions(
     history, built-in rules, and finally Ollama for unknown merchants.
     """
     fallback = [category_for(description) for description in descriptions]
+    allowed_categories = set(CATEGORIES)
 
     if not descriptions:
         return []
 
     if user_id and db_factory:
         with db_factory() as con:
+            allowed = user_category_names(con, user_id)
             learned_rows = con.execute(
                 """
                 SELECT merchant_key, category
@@ -184,10 +263,13 @@ def categorize_descriptions(
                 (user_id,),
             ).fetchall()
 
+        if allowed:
+            allowed_categories = set(allowed)
+
         learned = {
             row["merchant_key"]: row["category"]
             for row in learned_rows
-            if row["category"] in CATEGORIES
+            if row["category"] in allowed_categories
         }
 
         # Stage 1 compatibility: older learned records used normalized
@@ -195,7 +277,7 @@ def categorize_descriptions(
         prior_categories = {
             normalize_description(row["description"]): row["category"]
             for row in prior
-            if row["category"] in CATEGORIES
+            if row["category"] in allowed_categories
         }
 
         categorized = []
@@ -221,6 +303,15 @@ def categorize_descriptions(
 
         fallback = categorized
 
+    if "Other" in allowed_categories:
+        default_fallback = "Other"
+    else:
+        default_fallback = next(iter(allowed_categories), "Other")
+    fallback = [
+        category if category in allowed_categories else default_fallback
+        for category in fallback
+    ]
+
     unknown = [
         index
         for index, category in enumerate(fallback)
@@ -232,7 +323,7 @@ def categorize_descriptions(
 
     prompt = (
         "Categorize each merchant into exactly one of these categories: "
-        f"{', '.join(CATEGORIES)}. "
+        f"{', '.join(sorted(allowed_categories))}. "
         "Use Restaurants for cafes, bakeries, coffee shops, tea shops, bubble tea and food outlets. "
         "Use Bills for cable, internet, phone, telecom, utility, insurance and recurring membership charges. "
         "Prefer a specific category whenever merchant name gives a clear clue, "
@@ -277,7 +368,7 @@ def categorize_descriptions(
             return fallback
 
         for position, index in enumerate(unknown):
-            if proposed[position] in CATEGORIES:
+            if proposed[position] in allowed_categories:
                 fallback[index] = proposed[position]
 
         return fallback

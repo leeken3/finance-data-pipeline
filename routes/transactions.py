@@ -4,9 +4,12 @@ from datetime import date
 from html import escape
 from urllib.parse import parse_qs, quote_plus
 
-from config.settings import CATEGORIES
 from routes.http import redirect, not_found
-from services.categories import remember_category
+from services.categories import (
+    remember_category,
+    user_category_name_set,
+    user_category_names,
+)
 from services.transactions import delete_transaction_ids
 from templates.views import page, render_fragment, render_template
 from utils.formatting import cents, form, form_values, money
@@ -68,13 +71,14 @@ def handle_transaction_action(path: str, method: str, env: dict, start, db, user
                 amount_cents = cents(values["amount"])
                 new_category = values["category"]
                 kind = values["kind"]
+                available_categories = user_category_name_set(con, user["id"])
 
                 date.fromisoformat(occurred_on)
 
                 if not description:
                     raise ValueError("Description cannot be empty")
 
-                if new_category not in CATEGORIES:
+                if new_category not in available_categories:
                     raise ValueError("Invalid category")
 
                 if kind not in ("expense", "income"):
@@ -117,13 +121,16 @@ def handle_transaction_action(path: str, method: str, env: dict, start, db, user
 
             return redirect(start, "/transactions")
 
+    with db() as con:
+        category_names = user_category_names(con, user["id"])
+
     categories = "".join(
         render_fragment(
             "partial_option.html",
             selected=" selected" if category == transaction["category"] else "",
             label=category,
         )
-        for category in CATEGORIES
+        for category in category_names
     )
 
     kinds = "".join(
@@ -258,12 +265,12 @@ def handle_recurring_history(env: dict, start, db, user):
     )
 
     start("200 OK", [("Content-Type", "text/html; charset=utf-8")])
-    return [page("Automatic Monthly Entries", body, user)]
+    return [page("Recurring Monthly Entries", body, user)]
 
 
 def handle_recurring_action(path: str, method: str, env: dict, start, db, user):
     """
-    Edit or delete an automatic monthly entry.
+    Edit or delete a recurring monthly entry.
     """
     parts = path.strip("/").split("/")
 
@@ -297,11 +304,12 @@ def handle_recurring_action(path: str, method: str, env: dict, start, db, user):
 
             try:
                 day = int(values["day"])
+                available_categories = user_category_name_set(con, user["id"])
 
                 if not 1 <= day <= 28:
                     raise ValueError("Day must be between 1 and 28")
 
-                if values["category"] not in CATEGORIES:
+                if values["category"] not in available_categories:
                     raise ValueError("Invalid category")
 
                 if values["kind"] not in ("expense", "income"):
@@ -348,13 +356,16 @@ def handle_recurring_action(path: str, method: str, env: dict, start, db, user):
 
             return redirect(start, "/transactions/recurring")
 
+    with db() as con:
+        category_names = user_category_names(con, user["id"])
+
     categories = "".join(
         render_fragment(
             "partial_option.html",
             selected=" selected" if category == rule["category"] else "",
             label=category,
         )
-        for category in CATEGORIES
+        for category in category_names
     )
 
     kinds = "".join(
@@ -378,7 +389,7 @@ def handle_recurring_action(path: str, method: str, env: dict, start, db, user):
     )
 
     start("200 OK", [("Content-Type", "text/html; charset=utf-8")])
-    return [page("Edit Automatic Monthly Entry", body, user)]
+    return [page("Edit Recurring Monthly Entry", body, user)]
 
 
 def render_recurring_rows(rows) -> str:
@@ -389,7 +400,7 @@ def render_recurring_rows(rows) -> str:
         return render_fragment(
             "partial_empty.html",
             columns="8",
-            message="No automatic monthly entries.",
+            message="No recurring monthly entries.",
         )
 
     return "".join(

@@ -19,6 +19,7 @@ from app import (
     yearly_totals,
 )
 from routes.imports import extract_csv_payload, parse_amount
+from services.categories import add_user_category, ensure_user_categories, user_category_rows
 
 """
 Tests for the application.
@@ -427,3 +428,153 @@ def test_manual_transaction_category_edit_is_remembered(tmp_path, monkeypatch):
     assert app.categorize_descriptions(["SHAW CABLESYSTEMS"], user_id) == [
         "Restaurants"
     ]
+
+
+def test_categories_page_is_available_for_the_signed_in_user(tmp_path, monkeypatch):
+    import app
+
+    monkeypatch.setattr(app, "DB_PATH", tmp_path / "ledger.db")
+    app.initialize()
+    with app.db() as con:
+        user_id = con.execute(
+            "INSERT INTO users(email,password_hash) VALUES('categories@example.com','hash')"
+        ).lastrowid
+        token = app.session(con, user_id)
+
+    env = {
+        "PATH_INFO": "/categories",
+        "REQUEST_METHOD": "GET",
+        "QUERY_STRING": "",
+        "wsgi.input": io.BytesIO(b""),
+        "CONTENT_LENGTH": "0",
+        "HTTP_COOKIE": f"expense_session={token}",
+    }
+
+    response = app.app(env, lambda status, headers: None)
+    html = response[0].decode()
+
+    assert "Add a Category" in html
+    assert "Restaurants" in html
+    assert 'href="/categories"' in html
+
+
+def test_category_edit_updates_selected_category(tmp_path, monkeypatch):
+    import app
+
+    monkeypatch.setattr(app, "DB_PATH", tmp_path / "ledger.db")
+    app.initialize()
+    with app.db() as con:
+        user_id = con.execute(
+            "INSERT INTO users(email,password_hash) VALUES('category-edit@example.com','hash')"
+        ).lastrowid
+        token = app.session(con, user_id)
+        ensure_user_categories(con, user_id)
+        first = con.execute(
+            "SELECT id, name FROM user_categories WHERE user_id=? ORDER BY id LIMIT 1",
+            (user_id,),
+        ).fetchone()
+        second = con.execute(
+            "SELECT id, name FROM user_categories WHERE user_id=? ORDER BY id LIMIT 1 OFFSET 1",
+            (user_id,),
+        ).fetchone()
+
+    get_env = {
+        "PATH_INFO": f"/categories/{first['id']}/edit",
+        "REQUEST_METHOD": "GET",
+        "QUERY_STRING": "",
+        "wsgi.input": io.BytesIO(b""),
+        "CONTENT_LENGTH": "0",
+        "HTTP_COOKIE": f"expense_session={token}",
+    }
+    response = app.app(get_env, lambda status, headers: None)
+    html = response[0].decode()
+    assert f'action="/categories/{first["id"]}/edit"' in html
+    assert f'value="{first["name"]}"' in html
+
+    payload = b"name=Renamed+Category"
+    post_env = {
+        "PATH_INFO": f"/categories/{first['id']}/edit",
+        "REQUEST_METHOD": "POST",
+        "wsgi.input": io.BytesIO(payload),
+        "CONTENT_LENGTH": str(len(payload)),
+        "HTTP_COOKIE": f"expense_session={token}",
+    }
+    app.app(post_env, lambda status, headers: None)
+
+    with app.db() as con:
+        first_name = con.execute(
+            "SELECT name FROM user_categories WHERE id=? AND user_id=?",
+            (first["id"], user_id),
+        ).fetchone()["name"]
+        second_name = con.execute(
+            "SELECT name FROM user_categories WHERE id=? AND user_id=?",
+            (second["id"], user_id),
+        ).fetchone()["name"]
+
+    assert first_name == "Renamed Category"
+    assert second_name == second["name"]
+
+
+def test_category_colors_are_distinct_and_freed_on_delete(tmp_path, monkeypatch):
+    import app
+
+    monkeypatch.setattr(app, "DB_PATH", tmp_path / "ledger.db")
+    app.initialize()
+
+    with app.db() as con:
+        user_id = con.execute(
+            "INSERT INTO users(email,password_hash) VALUES('palette@example.com','hash')"
+        ).lastrowid
+        ensure_user_categories(con, user_id)
+        con.execute("DELETE FROM user_categories WHERE user_id=?", (user_id,))
+        assert user_category_rows(con, user_id) == []
+
+        first_id = add_user_category(con, user_id, "Category A")
+        second_id = add_user_category(con, user_id, "Category B")
+        first = con.execute(
+            "SELECT color FROM user_categories WHERE id=? AND user_id=?",
+            (first_id, user_id),
+        ).fetchone()["color"]
+        second = con.execute(
+            "SELECT color FROM user_categories WHERE id=? AND user_id=?",
+            (second_id, user_id),
+        ).fetchone()["color"]
+        assert first != second
+
+        con.execute(
+            "DELETE FROM user_categories WHERE id=? AND user_id=?",
+            (first_id, user_id),
+        )
+        third_id = add_user_category(con, user_id, "Category C")
+        third = con.execute(
+            "SELECT color FROM user_categories WHERE id=? AND user_id=?",
+            (third_id, user_id),
+        ).fetchone()["color"]
+        assert third == first
+
+
+def test_category_colors_stay_distinct_after_palette_exhaustion(tmp_path, monkeypatch):
+    import app
+
+    monkeypatch.setattr(app, "DB_PATH", tmp_path / "ledger.db")
+    app.initialize()
+
+    with app.db() as con:
+        user_id = con.execute(
+            "INSERT INTO users(email,password_hash) VALUES('palette2@example.com','hash')"
+        ).lastrowid
+        ensure_user_categories(con, user_id)
+        con.execute("DELETE FROM user_categories WHERE user_id=?", (user_id,))
+
+        generated_ids = [
+            add_user_category(con, user_id, f"Category {index}")
+            for index in range(1, 25)
+        ]
+        colors = [
+            con.execute(
+                "SELECT color FROM user_categories WHERE id=? AND user_id=?",
+                (category_id, user_id),
+            ).fetchone()["color"]
+            for category_id in generated_ids
+        ]
+        assert len(colors) == len(set(colors))

@@ -2,7 +2,7 @@
 
 <form class="period-picker" method="get">
   <label>
-    Viewing Month
+    {{picker_label}}
   </label>
   <button type="button" id="calendar-toggle" class="calendar-toggle">
     {{selected_label}}
@@ -19,7 +19,7 @@
       <strong id="calendar-title">
         {{year}}
       </strong>
-      <button type="button" data-year-step="1" data-year-limit="{{year_limit}}">
+      <button type="button" data-year-step="1" data-year-limit="{{year_limit}}"{{next_disabled}}>
         ›
       </button>
     </div>

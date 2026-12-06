@@ -2,6 +2,7 @@
 
 from routes.http import redirect
 from services.auth import password_hash, password_matches, session
+from services.categories import ensure_user_categories
 from templates.views import page, render_template
 from utils.formatting import form
 
@@ -42,6 +43,7 @@ def handle_auth(path: str, method: str, env: dict, start, db):
                 "INSERT INTO users(email,password_hash) VALUES(?,?)",
                 (email, password_hash(password)),
             ).lastrowid
+            ensure_user_categories(con, user_id)
         else:
             if not existing or not password_matches(
                 password, existing["password_hash"]

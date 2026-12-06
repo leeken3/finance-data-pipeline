@@ -36,6 +36,38 @@
   margin:20px 0 0;
   background:#f5f7fb
 }
+.category-add-form {
+  display:flex;
+  gap:10px;
+  align-items:center;
+  margin:20px 0 0;
+  padding:0;
+  border:0;
+  box-shadow:none;
+  background:transparent
+}
+.category-add-form input {
+  max-width:320px;
+  margin:0;
+  flex:0 0 320px
+}
+.category-add-button {
+  width:auto;
+  margin:0;
+  padding:11px 14px;
+  white-space:nowrap;
+  background:#2575cf;
+  color:#fff;
+  border:1px solid #2575cf;
+  border-radius:9px;
+  font-weight:700
+}
+.category-edit-form {
+  max-width:520px
+}
+.category-edit-form .history-tab {
+  margin-top:10px
+}
 .search-field {
   position:relative;
   width:100%;

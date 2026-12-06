@@ -91,3 +91,43 @@ def expense_series(con, user_id: int, period: str):
         """,
         (user_id, f"{period}-31"),
     ).fetchall()
+
+
+def yearly_expense_series(con, user_id: int, year: str):
+    """Return all twelve monthly expense totals for a selected year."""
+    rows = {
+        row["month"]: row["total"]
+        for row in con.execute(
+            """
+            SELECT CAST(substr(occurred_on, 6, 2) AS INTEGER) AS month,
+                   COALESCE(SUM(amount_cents), 0) AS total
+            FROM transactions
+            WHERE user_id=? AND kind='expense' AND substr(occurred_on,1,4)=?
+            GROUP BY month
+            """,
+            (user_id, year),
+        ).fetchall()
+    }
+    return [{"month": f"{year}-{month:02d}", "total": rows.get(month, 0)} for month in range(1, 13)]
+
+
+def yearly_category_totals(con, user_id: int, year: str):
+    """Get expense totals grouped by category for a selected year."""
+    return con.execute(
+        """
+        SELECT category, SUM(amount_cents) AS total
+        FROM transactions
+        WHERE user_id=? AND kind='expense' AND substr(occurred_on,1,4)=?
+        GROUP BY category
+        ORDER BY total DESC
+        """,
+        (user_id, year),
+    ).fetchall()
+
+
+def contribution_year(con, user_id: int, year: int):
+    """Return saved registered-account contribution values for a year."""
+    return con.execute(
+        "SELECT * FROM yearly_contributions WHERE user_id=? AND year=?",
+        (user_id, year),
+    ).fetchone()

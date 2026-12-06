@@ -5,6 +5,7 @@ document.addEventListener('DOMContentLoaded',()=>{
   toggle.addEventListener('click',()=>menu.classList.toggle('open'));
   document.addEventListener('click',event=>{if(!event.target.closest('.period-picker'))menu.classList.remove('open')});
   document.querySelectorAll('[data-year-step]').forEach(button=>button.addEventListener('click',()=>{
+    if(button.disabled)return;
     const input=document.querySelector('#calendar-year');
     const title=document.querySelector('#calendar-title');
     const step=Number(button.dataset.yearStep);

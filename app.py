@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 from datetime import date
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import parse_qs
 from urllib.request import urlopen
 from wsgiref.simple_server import make_server
 
-from config.settings import CATEGORIES, DB_PATH as DEFAULT_DB_PATH
+from config.settings import DB_PATH as DEFAULT_DB_PATH
 from database import db as open_db, initialize as initialize_database
 from routes.auth import handle_auth
+from routes.categories import handle_categories
 from routes.dashboard import handle_dashboard
 from routes.http import redirect, not_found
 from routes.imports import handle_import
@@ -27,7 +29,11 @@ from services.auth import (
     password_matches,
     session,
 )
-from services.categories import category_for, categorize_descriptions as categorize
+from services.categories import (
+    category_for,
+    categorize_descriptions as categorize,
+    user_category_name_set,
+)
 from services.transactions import (
     delete_transaction_ids,
     is_expense_transaction,
@@ -157,6 +163,9 @@ def app(env, start):
         values = form(env)
         try:
             with db() as con:
+                category = values["category"]
+                if category not in user_category_name_set(con, user["id"]):
+                    raise ValueError("Invalid category")
                 con.execute(
                     """
                     INSERT INTO transactions (
@@ -170,7 +179,7 @@ def app(env, start):
                         values["occurred_on"],
                         values["description"].strip(),
                         cents(values["amount"]),
-                        values["category"],
+                        category,
                         values["kind"],
                         "manual",
                     ),
@@ -181,34 +190,121 @@ def app(env, start):
 
     if path == "/recurring" and method == "POST":
         values = form(env)
-        day = int(values["day"])
-        today = date.today()
-        due = date(today.year, today.month, day)
-        if due < today:
-            due = date(today.year + (today.month == 12), today.month % 12 + 1, day)
-        with db() as con:
-            con.execute(
-                """
-                INSERT INTO recurring_rules (
-                    user_id, description, amount_cents, category,
-                    kind, day_of_month, next_due
+        try:
+            day = int(values["day"])
+            today = date.today()
+            due = date(today.year, today.month, day)
+            if due < today:
+                due = date(today.year + (today.month == 12), today.month % 12 + 1, day)
+            with db() as con:
+                category = values["category"]
+                if category not in user_category_name_set(con, user["id"]):
+                    raise ValueError("Invalid category")
+                con.execute(
+                    """
+                    INSERT INTO recurring_rules (
+                        user_id, description, amount_cents, category,
+                        kind, day_of_month, next_due
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        user["id"],
+                        values["description"].strip(),
+                        cents(values["amount"]),
+                        category,
+                        values["kind"],
+                        day,
+                        due.isoformat(),
+                    ),
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    user["id"],
-                    values["description"].strip(),
-                    cents(values["amount"]),
-                    values["category"],
-                    values["kind"],
-                    day,
-                    due.isoformat(),
-                ),
-            )
+        except (KeyError, ValueError):
+            pass
         return redirect(start, "/")
+
+    if path == "/target-expense" and method == "POST":
+        values = form(env)
+        try:
+            target_cents = max(0, round(cents(values["target"]) / 10000) * 10000)
+            with db() as con:
+                con.execute(
+                    """
+                    INSERT INTO dashboard_preferences (user_id, target_expense_cents)
+                    VALUES (?, ?)
+                    ON CONFLICT(user_id) DO UPDATE SET
+                      target_expense_cents=excluded.target_expense_cents
+                    """,
+                    (user["id"], target_cents),
+                )
+                con.commit()
+            start("204 No Content", [("Cache-Control", "no-store")])
+            return [b""]
+        except (KeyError, ValueError):
+            start("400 Bad Request", [("Content-Type", "text/plain")])
+            return [b"Invalid target expense"]
+
+    if path == "/contributions" and method == "POST":
+        values = form(env)
+        contribution_year_value = date.today().year
+        try:
+            contribution_year_value = int(values["year"])
+            account = values["account"]
+            operation = values["operation"]
+            if account not in ("tfsa", "rrsp") or operation not in ("room", "contribution"):
+                raise ValueError("Invalid contribution update")
+
+            def signed_cents(value):
+                cleaned = value.replace("$", "").replace(",", "").strip()
+                return int(Decimal(cleaned) * 100)
+
+            with db() as con:
+                existing = con.execute(
+                    "SELECT * FROM yearly_contributions WHERE user_id=? AND year=?",
+                    (user["id"], contribution_year_value),
+                ).fetchone()
+                current = {
+                    "tfsa_contributions_cents": existing["tfsa_contributions_cents"] if existing else 0,
+                    "tfsa_room_cents": existing["tfsa_room_cents"] if existing else 0,
+                    "rrsp_contributions_cents": existing["rrsp_contributions_cents"] if existing else 0,
+                    "rrsp_room_cents": existing["rrsp_room_cents"] if existing else 0,
+                }
+                if operation == "room":
+                    room = signed_cents(values["amount"])
+                    if room < 0:
+                        raise ValueError("Room cannot be negative")
+                    current[f"{account}_room_cents"] = room
+                else:
+                    current[f"{account}_contributions_cents"] += signed_cents(values["amount"])
+
+                con.execute(
+                    """
+                    INSERT INTO yearly_contributions
+                    (user_id, year, tfsa_contributions_cents, tfsa_room_cents,
+                     rrsp_contributions_cents, rrsp_room_cents)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(user_id, year) DO UPDATE SET
+                      tfsa_contributions_cents=excluded.tfsa_contributions_cents,
+                      tfsa_room_cents=excluded.tfsa_room_cents,
+                      rrsp_contributions_cents=excluded.rrsp_contributions_cents,
+                      rrsp_room_cents=excluded.rrsp_room_cents
+                    """,
+                    (user["id"], contribution_year_value,
+                     current["tfsa_contributions_cents"], current["tfsa_room_cents"],
+                     current["rrsp_contributions_cents"], current["rrsp_room_cents"]),
+                )
+                con.commit()
+        except (KeyError, ValueError, InvalidOperation):
+            pass
+        return redirect(start, f"/?tab=contributions&year={contribution_year_value}")
 
     if path == "/import" and method == "POST":
         return handle_import(env, start, db, user, categorize_descriptions)
+
+    if path == "/categories" and method == "GET":
+        return handle_categories(path, method, env, start, db, user)
+
+    if path.startswith("/categories/"):
+        return handle_categories(path, method, env, start, db, user)
 
     if path == "/transactions/recurring" and method == "GET":
         return handle_recurring_history(env, start, db, user)
