@@ -3,3 +3,8 @@ __pycache__/
 .venv/
 data/expense_tracker.db
 *.pyc
+
+# Environment variables / secrets
+.env
+.env.*
+!.env.example
