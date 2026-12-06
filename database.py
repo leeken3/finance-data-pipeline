@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS contribution_entries (
     user_id INTEGER NOT NULL,
     account TEXT NOT NULL CHECK(account IN ('tfsa','rrsp')),
     occurred_on TEXT NOT NULL,
+    tax_year INTEGER NOT NULL,
     institution TEXT NOT NULL,
     amount_cents INTEGER NOT NULL,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -142,10 +143,25 @@ def db(db_path: Path):
 
 
 def initialize(db_path: Path) -> None:
-    """
-    Create database tables and indexes if they do not exist.
-
-    :param db_path: Path to the SQLite database file
-    """
+    """Create tables and apply lightweight schema migrations."""
     with db(db_path) as con:
         con.executescript(SCHEMA)
+
+        columns = {
+            row["name"]
+            for row in con.execute(
+                "PRAGMA table_info(contribution_entries)"
+            ).fetchall()
+        }
+
+        if "tax_year" not in columns:
+            con.execute(
+                "ALTER TABLE contribution_entries ADD COLUMN tax_year INTEGER"
+            )
+            con.execute(
+                """
+                UPDATE contribution_entries
+                SET tax_year=CAST(substr(occurred_on, 1, 4) AS INTEGER)
+                WHERE tax_year IS NULL
+                """
+            )

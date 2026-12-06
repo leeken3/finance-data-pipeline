@@ -499,21 +499,24 @@ def handle_contribution_update(env: dict, start, db, user):
                 occurred_on = values["occurred_on"]
                 institution = values["institution"].strip()
                 amount_cents = _signed_cents(values["amount"])
+                tax_year = contribution_year_value
 
                 occurred_date = date.fromisoformat(occurred_on)
-                if occurred_date.year != contribution_year_value:
-                    raise ValueError("Contribution date must match selected year")
+
                 if not institution:
                     raise ValueError("Institution is required")
+
+                if account == "tfsa" and occurred_date.year != tax_year:
+                    raise ValueError("TFSA contribution year must match selected year")
 
                 con.execute(
                     """
                     INSERT INTO contribution_entries (
-                        user_id, account, occurred_on, institution, amount_cents
+                        user_id, account, occurred_on, tax_year, institution, amount_cents
                     )
-                    VALUES (?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?)
                     """,
-                    (user["id"], account, occurred_on, institution, amount_cents),
+                    (user["id"], account, occurred_on, tax_year, institution, amount_cents),
                 )
                 _sync_yearly_contribution_totals(con, user["id"], contribution_year_value)
 
@@ -536,7 +539,7 @@ def handle_contribution_action(path: str, method: str, env: dict, start, db, use
     with db() as con:
         entry = con.execute(
             """
-            SELECT id, account, occurred_on, institution, amount_cents
+            SELECT id, account, occurred_on, tax_year, institution, amount_cents
             FROM contribution_entries
             WHERE id=? AND user_id=?
             """,
@@ -547,7 +550,8 @@ def handle_contribution_action(path: str, method: str, env: dict, start, db, use
             return not_found(start)
 
         if parts[2] == "delete" and method == "POST":
-            year = int(entry["occurred_on"][:4])
+        # Get the year from the entry
+            year = entry["tax_year"]
             con.execute(
                 "DELETE FROM contribution_entries WHERE id=? AND user_id=?",
                 (entry_id, user["id"]),
@@ -560,29 +564,35 @@ def handle_contribution_action(path: str, method: str, env: dict, start, db, use
             values = form(env)
 
             try:
-                old_year = int(entry["occurred_on"][:4])
+                old_tax_year = entry["tax_year"]
+                tax_year = int(values["tax_year"])
                 account = values["account"]
                 occurred_on = values["occurred_on"]
                 institution = values["institution"].strip()
                 amount_cents = _signed_cents(values["amount"])
 
+                new_date = date.fromisoformat(occurred_on)
+
                 if account not in ("tfsa", "rrsp"):
                     raise ValueError("Invalid contribution type")
 
-                new_date = date.fromisoformat(occurred_on)
+                if account == "tfsa" and new_date.year != tax_year:
+                    raise ValueError("TFSA contribution year must match selected year")
+
                 if not institution:
                     raise ValueError("Institution is required")
 
                 con.execute(
                     """
                     UPDATE contribution_entries
-                    SET account=?, occurred_on=?, institution=?, amount_cents=?,
-                        updated_at=CURRENT_TIMESTAMP
+                    SET account=?, occurred_on=?, tax_year=?, institution=?,
+                        amount_cents=?, updated_at=CURRENT_TIMESTAMP
                     WHERE id=? AND user_id=?
                     """,
                     (
                         account,
                         occurred_on,
+                        tax_year,
                         institution,
                         amount_cents,
                         entry_id,
@@ -590,9 +600,10 @@ def handle_contribution_action(path: str, method: str, env: dict, start, db, use
                     ),
                 )
 
-                _sync_yearly_contribution_totals(con, user["id"], old_year)
-                if new_date.year != old_year:
-                    _sync_yearly_contribution_totals(con, user["id"], new_date.year)
+                _sync_yearly_contribution_totals(con, user["id"], old_tax_year)
+
+                if tax_year != old_tax_year:
+                    _sync_yearly_contribution_totals(con, user["id"], tax_year)
 
                 con.commit()
                 return redirect(start, f"/?tab=contributions&year={new_date.year}")
@@ -629,16 +640,17 @@ def _signed_cents(value: str) -> int:
 
 
 def _sync_yearly_contribution_totals(con, user_id: int, year: int) -> None:
-    year_text = str(year)
+    """Recalculate and update yearly contribution totals for a user."""
     totals = {"tfsa": 0, "rrsp": 0}
+
     for row in con.execute(
         """
         SELECT account, COALESCE(SUM(amount_cents), 0) AS total
         FROM contribution_entries
-        WHERE user_id=? AND substr(occurred_on,1,4)=?
+        WHERE user_id=? AND tax_year=?
         GROUP BY account
         """,
-        (user_id, year_text),
+        (user_id, year),
     ).fetchall():
         totals[row["account"]] = row["total"]
 
