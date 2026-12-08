@@ -228,12 +228,17 @@ def handle_import(env: dict, start, db, user, categorize_descriptions):
             [row[description_key].strip() for row, value in expense_rows], user["id"]
         )
         with db() as con:
-            for (row, value), category in zip(expense_rows, categories):
-                try:
+            con.execute("SAVEPOINT statement_import")
+            try:
+                for (row, value), category in zip(expense_rows, categories):
                     description = row[description_key].strip()
                     occurred = parse_statement_date(row[date_key])
+                    # Include the complete statement fingerprint so two legitimate
+                    # same-day purchases with identical descriptions remain distinct,
+                    # while importing the exact same statement remains idempotent.
+                    statement_fingerprint = hashlib.sha256(payload.encode()).hexdigest()
                     key = hashlib.sha256(
-                        f"{occurred}|{description}|{value}".encode()
+                        f"{statement_fingerprint}|{occurred}|{description}|{value}".encode()
                     ).hexdigest()
                     result = con.execute(
                         """
@@ -244,19 +249,29 @@ def handle_import(env: dict, start, db, user, categorize_descriptions):
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
-                            user["id"],
-                            occurred,
-                            description,
-                            int(abs(value) * 100),
-                            category,
-                            "expense",
-                            "card import",
-                            key,
+                            user["id"], occurred, description, int(abs(value) * 100),
+                            category, "expense", "card import", key,
                         ),
                     )
                     imported += max(result.rowcount, 0)
-                except (ValueError, InvalidOperation, KeyError):
-                    skipped += 1
+                con.execute("RELEASE SAVEPOINT statement_import")
+                con.execute(
+                    """INSERT INTO import_history
+                       (user_id, filename, rows_seen, rows_added, rows_skipped, status)
+                       VALUES (?, ?, ?, ?, ?, 'completed')""",
+                    (user["id"], "uploaded statement", len(statement_rows), imported, skipped + credits),
+                )
+            except Exception as exc:
+                con.execute("ROLLBACK TO SAVEPOINT statement_import")
+                con.execute("RELEASE SAVEPOINT statement_import")
+                con.execute(
+                    """INSERT INTO import_history
+                       (user_id, filename, rows_seen, rows_added, rows_skipped, status, error_message)
+                       VALUES (?, ?, ?, 0, ?, 'failed', ?)""",
+                    (user["id"], "uploaded statement", len(statement_rows), len(statement_rows), str(exc)[:500]),
+                )
+                imported = 0
+                message = "Import failed; no transactions were added."
         message = (
             f"Imported {imported} transaction(s)."
             + (f" Skipped {credits} card payment/refund row(s)." if credits else "")

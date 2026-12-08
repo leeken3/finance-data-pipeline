@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS transactions (
     kind TEXT NOT NULL CHECK(kind IN ('expense','income')),
     source TEXT NOT NULL,
     import_key TEXT,
+    transaction_type TEXT NOT NULL DEFAULT 'normal',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     UNIQUE(user_id, import_key)
@@ -126,6 +127,33 @@ ON learned_categories(user_id);
 
 CREATE INDEX IF NOT EXISTS idx_contribution_entries_user_date
 ON contribution_entries(user_id, occurred_on);
+
+CREATE TABLE IF NOT EXISTS report_drafts (
+    user_id INTEGER PRIMARY KEY,
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    sections_json TEXT NOT NULL,
+    report_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS import_history (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    filename TEXT NOT NULL DEFAULT '',
+    imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    rows_seen INTEGER NOT NULL DEFAULT 0,
+    rows_added INTEGER NOT NULL DEFAULT 0,
+    rows_skipped INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL CHECK(status IN ('completed','failed')),
+    error_message TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_import_history_user_date
+ON import_history(user_id, imported_at);
+
 """
 
 
@@ -164,4 +192,13 @@ def initialize(db_path: Path) -> None:
                 SET tax_year=CAST(substr(occurred_on, 1, 4) AS INTEGER)
                 WHERE tax_year IS NULL
                 """
+            )
+
+        transaction_columns = {
+            row["name"]
+            for row in con.execute("PRAGMA table_info(transactions)").fetchall()
+        }
+        if "transaction_type" not in transaction_columns:
+            con.execute(
+                "ALTER TABLE transactions ADD COLUMN transaction_type TEXT NOT NULL DEFAULT 'normal'"
             )

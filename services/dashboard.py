@@ -1,5 +1,9 @@
 """Dashboard and history data queries."""
 
+from calendar import monthrange
+from datetime import date
+from services.finance import category_breakdown, monthly_cash_flow, totals
+
 
 def period_totals(con, user_id: int, period: str) -> dict:
     """
@@ -10,18 +14,9 @@ def period_totals(con, user_id: int, period: str) -> dict:
     :param period: The period for which to get totals.
     :return: A dictionary mapping transaction kinds to their total amounts.
     """
-    return {
-        row["kind"]: row["total"]
-        for row in con.execute(
-            """
-            SELECT kind, COALESCE(SUM(amount_cents), 0) AS total
-            FROM transactions
-            WHERE user_id=? AND substr(occurred_on,1,7)=?
-            GROUP BY kind
-            """,
-            (user_id, period),
-        )
-    }
+    start = date.fromisoformat(period + "-01")
+    end = date(start.year, start.month, monthrange(start.year, start.month)[1])
+    return totals(con, user_id, start, end)
 
 
 def category_totals(con, user_id: int, period: str):
@@ -38,7 +33,7 @@ def category_totals(con, user_id: int, period: str):
         SELECT category, SUM(amount_cents) AS total
         FROM transactions
         WHERE user_id=?
-          AND kind='expense'
+          AND kind='expense' AND transaction_type='normal'
           AND substr(occurred_on,1,7)=?
         GROUP BY category
         ORDER BY total DESC
@@ -83,7 +78,7 @@ def expense_series(con, user_id: int, period: str):
                SUM(amount_cents) AS total
         FROM transactions
         WHERE user_id=?
-          AND kind='expense'
+          AND kind='expense' AND transaction_type='normal'
           AND occurred_on<=?
         GROUP BY month
         ORDER BY month DESC
@@ -102,7 +97,7 @@ def yearly_expense_series(con, user_id: int, year: str):
             SELECT CAST(substr(occurred_on, 6, 2) AS INTEGER) AS month,
                    COALESCE(SUM(amount_cents), 0) AS total
             FROM transactions
-            WHERE user_id=? AND kind='expense' AND substr(occurred_on,1,4)=?
+            WHERE user_id=? AND kind='expense' AND transaction_type='normal' AND substr(occurred_on,1,4)=?
             GROUP BY month
             """,
             (user_id, year),
@@ -117,7 +112,7 @@ def yearly_category_totals(con, user_id: int, year: str):
         """
         SELECT category, SUM(amount_cents) AS total
         FROM transactions
-        WHERE user_id=? AND kind='expense' AND substr(occurred_on,1,4)=?
+        WHERE user_id=? AND kind='expense' AND transaction_type='normal' AND substr(occurred_on,1,4)=?
         GROUP BY category
         ORDER BY total DESC
         """,

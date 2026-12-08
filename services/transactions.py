@@ -112,7 +112,7 @@ def yearly_totals(con, user_id: int, year: str) -> tuple[int, int]:
             """
             SELECT kind, COALESCE(SUM(amount_cents), 0) AS total
             FROM transactions
-            WHERE user_id=? AND substr(occurred_on,1,4)=?
+            WHERE user_id=? AND transaction_type='normal' AND substr(occurred_on,1,4)=?
             GROUP BY kind
             """,
             (user_id, year),

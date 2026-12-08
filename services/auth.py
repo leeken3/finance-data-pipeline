@@ -40,6 +40,8 @@ def utc_naive_now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+
+
 def session(con, user_id: int) -> str:
     """
     Create a new session for a user and return the session token.
@@ -76,3 +78,11 @@ def current_user(env: dict, db_factory):
             "SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?",
             (token_hash, utc_naive_now().isoformat()),
         ).fetchone()
+
+
+def revoke_session(con, token: str | None) -> None:
+    if token:
+        con.execute(
+            "DELETE FROM sessions WHERE token_hash=?",
+            (hashlib.sha256(token.encode()).hexdigest(),),
+        )

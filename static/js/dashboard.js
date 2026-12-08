@@ -79,4 +79,24 @@ document.addEventListener('DOMContentLoaded',()=>{
     yearToggle.addEventListener('click',()=>yearMenu.classList.toggle('open'));
     document.addEventListener('click',event=>{if(!event.target.closest('.year-picker'))yearMenu.classList.remove('open')});
   }
+  const reportPeriod=document.querySelector('#report-period');
+  const reportDates=document.querySelector('#report-custom-dates');
+  if(reportPeriod&&reportDates){
+    const updateReportDates=()=>{reportDates.style.display=reportPeriod.value==='custom'?'grid':'none'};
+    reportPeriod.addEventListener('change',updateReportDates); updateReportDates();
+  }
+  const reportForm=document.querySelector('#report-pdf-form');
+  if(reportForm){
+    let saveTimer;
+    const saveReportDraft=()=>{
+      clearTimeout(saveTimer);
+      saveTimer=setTimeout(()=>{
+        const data=new URLSearchParams(new FormData(reportForm));
+        data.set('period',reportPeriod ? reportPeriod.value : data.get('period'));
+        fetch('/reports/preview',{method:'POST',body:data,keepalive:true});
+      },120);
+    };
+    reportForm.querySelectorAll('input[type=checkbox]').forEach(input=>input.addEventListener('change',saveReportDraft));
+    reportForm.addEventListener('submit',()=>saveReportDraft());
+  }
 });

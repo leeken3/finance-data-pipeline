@@ -8,7 +8,7 @@
     <label>
       Email
     </label>
-    <input type="email" name="email" required>
+    <input type="email" name="email" value="{{email}}" required>
     <label>
       Password
     </label>
@@ -17,9 +17,12 @@
       {{action}}
     </button>
   </form>
-  <p class="muted">
+  <p class="auth-error">{{error}}</p>
+  <p class="auth-message">{{message}}</p>
+  <div class="auth-links">
     <a href="/{{other}}">
       {{link}}
     </a>
-  </p>
+    {{secondary_links}}
+  </div>
 </div>

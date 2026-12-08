@@ -19,6 +19,7 @@ from services.transactions import apply_recurring, yearly_totals
 from templates.views import page, render_fragment, render_template
 from utils.dates import selected_period
 from utils.formatting import cents, money, cookies
+from routes.reports import render_report_page
 
 
 def period_calendar(selected: str, label: str = "Viewing Month") -> str:
@@ -76,6 +77,10 @@ def handle_dashboard(env: dict, start, db, user, notice=None):
     year = query.get("year", [None])[0]
     target = query.get("target", [None])[0]
     tab = query.get("tab", ["monthly"])[0]
+    if tab == "reports":
+        body = render_report_page(env, db, user)
+        start("200 OK", [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store")])
+        return [page("Reports", body, user)]
     if tab not in ("overview", "monthly", "contributions"):
         tab = "monthly"
     current_year = date.today().year
@@ -313,7 +318,7 @@ def render_tab_links(active: str, period: str) -> str:
             active=" active" if tab == active else "",
             label=label,
         )
-        for tab, label in (("overview", "Yearly Overview"), ("monthly", "Monthly Statements"), ("contributions", "Yearly Contributions"))
+        for tab, label in (("overview", "Yearly Overview"), ("monthly", "Monthly Statements"), ("contributions", "Yearly Contributions"), ("reports", "Reports"))
     )
     return render_fragment("partial_dashboard_tabs.html", tab_links=links)
 
