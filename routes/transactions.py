@@ -606,7 +606,7 @@ def handle_contribution_action(path: str, method: str, env: dict, start, db, use
                     _sync_yearly_contribution_totals(con, user["id"], tax_year)
 
                 con.commit()
-                return redirect(start, f"/?tab=contributions&year={new_date.year}")
+                return redirect(start, f"/?tab=contributions&year={tax_year}")
             except (KeyError, ValueError, InvalidOperation):
                 pass
 
@@ -625,6 +625,7 @@ def handle_contribution_action(path: str, method: str, env: dict, start, db, use
     body = render_template(
         "edit_contribution.html",
         occurred_on=entry["occurred_on"],
+        tax_year=entry["tax_year"],
         accounts=accounts,
         institution=escape(entry["institution"]),
         amount=f"{entry['amount_cents'] / 100:.2f}",

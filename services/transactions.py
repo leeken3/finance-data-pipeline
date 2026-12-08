@@ -25,7 +25,10 @@ def is_expense_transaction(transaction_type: str, description: str, amount) -> b
         or "thank you" in merchant
     ):
         return False
-    return amount > 0
+    # Many bank exports encode purchases as negative amounts.  The importer
+    # stores expense values as positive cents, so classification must accept
+    # either sign when no explicit type is available.
+    return amount != 0
 
 
 def delete_transaction_ids(con, user_id: int, ids) -> int:

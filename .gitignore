@@ -2,6 +2,7 @@ __pycache__/
 .pytest_cache/
 .venv/
 data/expense_tracker.db
+data/backups/
 *.pyc
 
 # Environment variables / secrets

@@ -3,6 +3,8 @@
   <form method="post">
     <label>Date</label>
     <input type="date" name="occurred_on" value="{{occurred_on}}" required>
+    <label>Tax Year</label>
+    <input name="tax_year" type="number" min="1900" max="2200" value="{{tax_year}}" required>
     <label>Type</label>
     <select name="account">{{accounts}}</select>
     <label>Institution</label>
