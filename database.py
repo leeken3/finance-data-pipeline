@@ -138,6 +138,20 @@ CREATE TABLE IF NOT EXISTS report_drafts (
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS password_reset_requests (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    code_hash TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    reset_token_hash TEXT,
+    reset_token_expires_at TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_password_reset_user
+ON password_reset_requests(user_id, created_at);
+
 CREATE TABLE IF NOT EXISTS import_history (
     id INTEGER PRIMARY KEY,
     user_id INTEGER NOT NULL,

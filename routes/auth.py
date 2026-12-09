@@ -1,10 +1,14 @@
-"""Authentication and simple password-management route handlers."""
+"""Authentication and password-management route handlers."""
 
+import hashlib
+import secrets
+from datetime import timedelta
 from html import escape
 
 from routes.http import redirect
-from services.auth import password_hash, password_matches, session
+from services.auth import password_hash, password_matches, session, utc_naive_now
 from services.categories import ensure_user_categories
+from services.email import send_verification_code
 from templates.views import page, render_template
 from utils.formatting import form
 
@@ -37,6 +41,36 @@ def _auth_form(start, action, email="", error="", message=""):
     )
 
 
+def _forgot_page(start, email="", error="", message="", phase="email", token=""):
+    email_value = escape(email)
+    error_html = f'<p class="auth-error">{escape(error)}</p>' if error else ""
+    message_html = f'<p class="auth-message">{escape(message)}</p>' if message else ""
+    if phase == "email":
+        content = f'''<p class="muted">Enter the email address associated with your Ledger account.</p>
+{message_html}{error_html}
+<form method="post" action="/forgot-password">
+  <input type="hidden" name="step" value="request">
+  <label>Email</label><input type="email" name="email" value="{email_value}" required>
+  <button>Send Verification Code</button>
+</form>'''
+    elif phase == "verify":
+        content = f'''<p class="muted">A six-digit verification code was sent to your email. It expires in 10 minutes.</p>
+{message_html}{error_html}
+<form method="post" action="/forgot-password">
+  <input type="hidden" name="step" value="verify"><input type="hidden" name="email" value="{email_value}">
+  <label>Verification Code</label><input name="code" inputmode="numeric" pattern="[0-9]{{6}}" maxlength="6" required>
+  <button>Verify Code</button>
+</form>
+<form method="post" action="/forgot-password"><input type="hidden" name="step" value="request"><input type="hidden" name="email" value="{email_value}"><button class="secondary-button">Resend Verification Code</button></form>'''
+    else:
+        content = f'''<p class="muted">Verification complete. Choose a new password.</p>
+{message_html}{error_html}
+<form method="post" action="/forgot-password">
+  <input type="hidden" name="step" value="complete"><input type="hidden" name="email" value="{email_value}"><input type="hidden" name="token" value="{escape(token)}">
+  <label>New Password</label><input type="password" name="new_password" minlength="8" required>
+  <button>Complete</button>
+</form>'''
+    return _response_page(start, "Forgot Password", "forgot_password.html", email=email_value, content=content)
 def handle_auth(path: str, method: str, env: dict, start, db, user=None):
     """Handle login, registration, password reset, and temporary passwords."""
     if path in ("/login", "/register"):
@@ -90,22 +124,63 @@ def handle_auth(path: str, method: str, env: dict, start, db, user=None):
 
     if path == "/forgot-password":
         if method == "GET":
-            return _response_page(start, "Forgot Password", "forgot_password.html", email="", error="", message="")
+            return _forgot_page(start)
         values = form(env)
+        step = values.get("step", "request")
         email = values.get("email", "").strip().lower()
-        with db() as con:
-            account = con.execute("SELECT id FROM users WHERE email=?", (email,)).fetchone()
-            if not account:
-                return _response_page(start, "Forgot Password", "forgot_password.html", email=escape(email), error="No account was found with that email.", message="")
-            con.execute("UPDATE users SET password_hash=? WHERE id=?", (password_hash("temppass"), account["id"]))
-            con.execute("DELETE FROM sessions WHERE user_id=?", (account["id"],))
-        return _response_page(
-            start,
-            "Temporary Password",
-            "forgot_password.html",
-            email=escape(email),
-            error="",
-            message="Your temporary password is: temppass. Use it as your old password on Reset Password, then immediately choose a new password.",
-        )
+
+        if step == "request":
+            with db() as con:
+                account = con.execute("SELECT id FROM users WHERE email=?", (email,)).fetchone()
+                if not account:
+                    return _forgot_page(start, email, "No account was found with that email.")
+                code = f"{secrets.randbelow(1_000_000):06d}"
+                try:
+                    send_verification_code(email, code)
+                except Exception as exc:
+                    return _forgot_page(start, email, str(exc))
+                con.execute("DELETE FROM password_reset_requests WHERE user_id=?", (account["id"],))
+                expires = (utc_naive_now() + timedelta(minutes=10)).isoformat()
+                con.execute(
+                    "INSERT INTO password_reset_requests(user_id,code_hash,expires_at) VALUES(?,?,?)",
+                    (account["id"], hashlib.sha256(code.encode()).hexdigest(), expires),
+                )
+            return _forgot_page(start, email, message="Verification code sent. Check your email.", phase="verify")
+
+        if step == "verify":
+            code = values.get("code", "").strip()
+            with db() as con:
+                request = con.execute(
+                    """SELECT r.* FROM password_reset_requests r JOIN users u ON u.id=r.user_id
+                       WHERE u.email=? ORDER BY r.id DESC LIMIT 1""", (email,)
+                ).fetchone()
+                if not request or request["expires_at"] <= utc_naive_now().isoformat() or not secrets.compare_digest(
+                    request["code_hash"], hashlib.sha256(code.encode()).hexdigest()
+                ):
+                    return _forgot_page(start, email, "That verification code is invalid or expired.", phase="verify")
+                token = secrets.token_urlsafe(32)
+                con.execute(
+                    "UPDATE password_reset_requests SET reset_token_hash=?, reset_token_expires_at=? WHERE id=?",
+                    (hashlib.sha256(token.encode()).hexdigest(), (utc_naive_now() + timedelta(minutes=10)).isoformat(), request["id"]),
+                )
+            return _forgot_page(start, email, message="Code verified.", phase="password", token=token)
+
+        if step == "complete":
+            new_password = values.get("new_password", "")
+            token = values.get("token", "")
+            with db() as con:
+                request = con.execute(
+                    """SELECT r.*, u.id AS account_id FROM password_reset_requests r JOIN users u ON u.id=r.user_id
+                       WHERE u.email=? AND r.reset_token_hash=? ORDER BY r.id DESC LIMIT 1""",
+                    (email, hashlib.sha256(token.encode()).hexdigest()),
+                ).fetchone()
+                if not request or not request["reset_token_expires_at"] or request["reset_token_expires_at"] <= utc_naive_now().isoformat():
+                    return _forgot_page(start, email, "Your verification session expired. Request a new code.")
+                if len(new_password) < 8:
+                    return _forgot_page(start, email, "The new password must be at least 8 characters.", phase="password", token=token)
+                con.execute("UPDATE users SET password_hash=? WHERE id=?", (password_hash(new_password), request["account_id"]))
+                con.execute("DELETE FROM sessions WHERE user_id=?", (request["account_id"],))
+                con.execute("DELETE FROM password_reset_requests WHERE user_id=?", (request["account_id"],))
+            return redirect(start, "/login")
 
     return redirect(start, "/login")

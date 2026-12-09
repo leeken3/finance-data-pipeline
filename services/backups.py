@@ -4,9 +4,13 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
+MAX_BACKUP_SIZE = 50 * 1024 * 1024
+
 
 def create_backup(db_path: Path, backup_dir: Path | None = None) -> Path:
     backup_dir = backup_dir or db_path.parent / "backups"
+    if not db_path.exists():
+        raise FileNotFoundError(db_path)
     backup_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     target = backup_dir / f"ledger-{stamp}.db"
@@ -24,6 +28,8 @@ def create_backup(db_path: Path, backup_dir: Path | None = None) -> Path:
 
 def validate_backup(path: Path) -> None:
     """Reject arbitrary files before a restore can replace the live database."""
+    if path.stat().st_size > MAX_BACKUP_SIZE:
+        raise ValueError("Backup exceeds the maximum permitted size.")
     con = sqlite3.connect(str(path))
     try:
         integrity = con.execute("PRAGMA integrity_check").fetchone()[0]

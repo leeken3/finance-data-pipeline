@@ -43,6 +43,8 @@ def report_data(con, user_id, start, end):
         """SELECT description, category, amount_cents, kind, day_of_month
            FROM recurring_rules WHERE user_id=? AND active=1 AND kind='expense'
            ORDER BY amount_cents DESC""", (user_id,)).fetchall()
+    # Cash activity follows the actual deposit date. This is what powers the
+    # month-to-month contribution chart for the selected reporting period.
     contributions = con.execute(
         """SELECT account, COALESCE(SUM(amount_cents),0) total FROM contribution_entries
            WHERE user_id=? AND occurred_on BETWEEN ? AND ? GROUP BY account ORDER BY account""",
@@ -58,6 +60,21 @@ def report_data(con, user_id, start, end):
     while cursor <= last:
         months.append(cursor.strftime("%Y-%m"))
         cursor = cursor.replace(year=cursor.year + (cursor.month == 12), month=1 if cursor.month == 12 else cursor.month + 1)
+    # Tax-year attribution is intentionally separate: an RRSP deposit made in
+    # the first 60 days of a later calendar year can belong to the prior tax year.
+    tax_year_contributions = con.execute(
+        """SELECT tax_year, account, COALESCE(SUM(amount_cents),0) total
+           FROM contribution_entries
+           WHERE user_id=? AND tax_year BETWEEN ? AND ?
+           GROUP BY tax_year, account ORDER BY tax_year, account""",
+        (user_id, start.year, end.year),
+    ).fetchall()
+    contribution_room_rows = con.execute(
+        """SELECT year, tfsa_room_cents, rrsp_room_cents
+           FROM yearly_contributions
+           WHERE user_id=? AND year BETWEEN ? AND ? ORDER BY year""",
+        (user_id, start.year, end.year),
+    ).fetchall()
     contribution_room = con.execute(
         """SELECT tfsa_room_cents, rrsp_room_cents FROM yearly_contributions
            WHERE user_id=? AND year=?""", (user_id, end.year)).fetchone()
@@ -71,6 +88,9 @@ def report_data(con, user_id, start, end):
             "monthly": monthly,
             "categories": [dict(row) for row in categories], "recurring": [dict(row) for row in recurring],
             "contributions": [dict(row) for row in contributions],
+            "tax_year_contributions": [dict(row) for row in tax_year_contributions],
+            "contribution_room_by_year": [dict(row) for row in contribution_room_rows],
             "contribution_monthly": [{"month": month, "tfsa": contribution_lookup.get((month, "tfsa"), 0), "rrsp": contribution_lookup.get((month, "rrsp"), 0)} for month in months],
             "contribution_room": {"tfsa": contribution_room["tfsa_room_cents"] if contribution_room else 0, "rrsp": contribution_room["rrsp_room_cents"] if contribution_room else 0},
+            "contribution_room_year": end.year,
             "category_colors": category_colors}

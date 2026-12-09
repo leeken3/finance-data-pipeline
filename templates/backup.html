@@ -1,8 +1,9 @@
 <section class="panel">
   <h2>Backup And Restore</h2>
-  <p class="muted">Download a copy of your local Ledger database before making major changes.</p>
+  <p class="muted">This is a full local-database backup. It includes every profile, account, transaction, and session on this Ledger installation. Use this feature only on a trusted computer.</p>
   <p><a class="button" href="/backup/download">Download Database Backup</a></p>
-  <form method="post" action="/backup/restore" enctype="multipart/form-data" onsubmit="return confirm('Restore this backup? Current data will be replaced after an automatic safety backup.');">
+  <p class="muted"><strong>Warning:</strong> restoring replaces the entire live database for every profile. Ledger creates a safety backup immediately before replacement.</p>
+  <form method="post" action="/backup/restore" enctype="multipart/form-data" onsubmit="return confirm('Restore the entire Ledger database? Every profile and all current data will be replaced after a safety backup.');">
     <label>Restore a backup<input type="file" name="backup" accept=".db" required></label>
     <button type="submit">Restore Backup</button>
   </form>

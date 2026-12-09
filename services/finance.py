@@ -71,11 +71,17 @@ def monthly_cash_flow(con, user_id: int, start: date, end: date):
 def category_breakdown(con, user_id: int, start: date, end: date):
     return con.execute(
         """
-        SELECT category, COALESCE(SUM(amount_cents),0) total
+        SELECT category,
+          COALESCE(SUM(CASE
+            WHEN kind='expense' AND transaction_type='normal' THEN amount_cents
+            WHEN transaction_type='refund' THEN -amount_cents
+            ELSE 0 END),0) total
         FROM transactions
-        WHERE user_id=? AND kind='expense' AND transaction_type='normal'
+        WHERE user_id=? AND (kind='expense' AND transaction_type='normal' OR transaction_type='refund')
           AND occurred_on BETWEEN ? AND ?
-        GROUP BY category ORDER BY total DESC
+        GROUP BY category
+        HAVING total > 0
+        ORDER BY total DESC
         """,
         (user_id, start.isoformat(), end.isoformat()),
     ).fetchall()

@@ -38,7 +38,9 @@ def render_report_page(env, db, user):
         for key, label in SECTION_LABELS.items())
     monthly_rows = "".join(f'<div class="report-bar-row"><span>{escape(row["month"])}</span><i class="{"net-positive" if row["net"] >= 0 else "net-negative"}" style="width:{max(4, min(100, round(row["expense"] / max([r["expense"] for r in data["monthly"]] or [1]) * 100)))}%"></i><strong>{money(row["net"])}</strong></div>' for row in data["monthly"])
     category_rows = "".join(f'<div class="report-list-row"><span>{escape(row["category"])}</span><strong>{money(row["total"])}</strong></div>' for row in data["categories"]) or '<p class="muted">No expenses in this period.</p>'
-    contribution_rows = "".join(f'<div class="report-list-row"><span>{escape(row["account"].upper())}</span><strong>{money(row["total"])}</strong></div>' for row in data["contributions"]) or '<p class="muted">No contributions in this period.</p>'
+    cash_contribution_rows = "".join(f'<div class="report-list-row"><span>Cash date · {escape(row["account"].upper())}</span><strong>{money(row["total"])}</strong></div>' for row in data["contributions"])
+    tax_contribution_rows = "".join(f'<div class="report-list-row"><span>Tax year {row["tax_year"]} · {escape(row["account"].upper())}</span><strong>{money(row["total"])}</strong></div>' for row in data["tax_year_contributions"])
+    contribution_rows = cash_contribution_rows + tax_contribution_rows or '<p class="muted">No contributions in this period.</p>'
     recurring_rows = "".join(f'<div class="report-list-row"><span>{escape(row["description"])} <small>{escape(row["category"])}</small></span><strong>{money(row["amount_cents"])}/mo</strong></div>' for row in data["recurring"]) or '<p class="muted">No recurring expenses configured.</p>'
     custom = ' style="display:grid"' if selection == "custom" else ''
     return f'''<section class="hero"><div><p class="eyebrow">Ledger</p><h2>Reports</h2><p class="muted">Build a focused report for any reporting period.</p></div></section>
@@ -58,7 +60,7 @@ def preview_sections(sections, data, monthly, categories, recurring, contributio
     if "cash_flow" in sections: parts.append(f'<div class="report-section"><h3>Monthly Cash Flow</h3>{monthly or "<p class=muted>No transactions in this period.</p>"}</div>')
     if "categories" in sections: parts.append(f'<div class="report-section"><h3>Category Breakdown</h3>{categories}</div>')
     if "recurring" in sections: parts.append(f'<div class="report-section"><h3>Recurring Expenses</h3>{recurring}</div>')
-    if "contributions" in sections: parts.append(f'<div class="report-section"><h3>TFSA / RRSP Contributions</h3>{contributions}</div>')
+    if "contributions" in sections: parts.append(f'<div class="report-section"><h3>TFSA / RRSP Contributions</h3><p class="muted">Charts use cash deposit dates. Tax-year totals are shown separately for attribution.</p>{contributions}</div>')
     return ''.join(parts) or '<p class="muted">Select at least one section to include.</p>'
 
 
@@ -267,7 +269,7 @@ class _PdfPage:
     def contribution_chart(self, data, top=300):
         shift = top - 300
         self.text(42, 300 + shift, "TFSA / RRSP Contributions", 13, "navy", True)
-        self.text(42, 283 + shift, "Monthly Contributions With Applicable Room", 9, "muted")
+        self.text(42, 283 + shift, f"Monthly Contributions With Applicable Room ({data['contribution_room_year']})", 9, "muted")
         rows = data["contribution_monthly"]
         x0, y0, width, height = 65, 105 + shift, 500, 145
         max_value = _nice_axis_max(max([max(row["tfsa"], row["rrsp"]) for row in rows] + [data["contribution_room"]["tfsa"], data["contribution_room"]["rrsp"], 1]))
