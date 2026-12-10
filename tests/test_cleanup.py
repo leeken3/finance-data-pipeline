@@ -90,7 +90,8 @@ def test_forgot_password_requires_existing_account_before_sending(tmp_path, monk
         lambda status, headers: starts.append((status, headers)), lambda: db(path)
     )
     assert sent == []
-    assert b"No account was found" in response[0]
+    assert b"If an account exists for that email" in response[0]
+    assert b"No account was found" not in response[0]
 
 
 def test_forgot_password_verifies_code_then_changes_password(tmp_path, monkeypatch):
@@ -113,3 +114,33 @@ def test_forgot_password_verifies_code_then_changes_password(tmp_path, monkeypat
         stored = con.execute("SELECT password_hash FROM users WHERE email=?", ("user@example.com",)).fetchone()[0]
     assert password_matches("newpassword", stored)
     assert not password_matches("oldpassword", stored)
+
+
+def test_verification_is_invalidated_after_five_failed_attempts(tmp_path, monkeypatch):
+    path = tmp_path / "ledger.db"
+    initialize(path)
+    with db(path) as con:
+        con.execute("INSERT INTO users(email,password_hash) VALUES(?,?)", ("user@example.com", password_hash("oldpassword")))
+    sent = []
+    monkeypatch.setattr(auth_routes, "send_verification_code", lambda email, code: sent.append(code))
+    start = lambda status, headers: None
+    auth_routes.handle_auth("/forgot-password", "POST", _auth_env({"step": "request", "email": "user@example.com"}), start, lambda: db(path))
+    for _ in range(5):
+        auth_routes.handle_auth("/forgot-password", "POST", _auth_env({"step": "verify", "email": "user@example.com", "code": "000000"}), start, lambda: db(path))
+    with db(path) as con:
+        row = con.execute("SELECT verification_attempts, verified_at FROM password_reset_requests").fetchone()
+    assert row["verification_attempts"] == 5
+    assert row["verified_at"] is not None
+
+
+def test_password_reset_requests_are_rate_limited(tmp_path, monkeypatch):
+    path = tmp_path / "ledger.db"
+    initialize(path)
+    with db(path) as con:
+        con.execute("INSERT INTO users(email,password_hash) VALUES(?,?)", ("user@example.com", password_hash("oldpassword")))
+    sent = []
+    monkeypatch.setattr(auth_routes, "send_verification_code", lambda email, code: sent.append(code))
+    start = lambda status, headers: None
+    for _ in range(4):
+        auth_routes.handle_auth("/forgot-password", "POST", _auth_env({"step": "request", "email": "user@example.com"}), start, lambda: db(path))
+    assert len(sent) == 3

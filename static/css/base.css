@@ -39,6 +39,17 @@ h1 {
   font-size:23px;
   letter-spacing:-.6px
 }
+.brand {
+  display:flex;
+  align-items:center;
+  gap:9px
+}
+.brand img {
+  width:30px;
+  height:30px;
+  object-fit:contain;
+  border-radius:7px
+}
 h2 {
   font-size:18px;
   letter-spacing:-.25px;

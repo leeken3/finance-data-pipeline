@@ -1,8 +1,11 @@
 """Reports tab, draft persistence, and dependency-free PDF export."""
 
 import json
+import struct
+import zlib
 from datetime import date
 from html import escape
+from pathlib import Path
 from urllib.parse import parse_qs
 
 from services.reports import SECTION_LABELS, period_bounds, report_data
@@ -135,6 +138,7 @@ def build_pdf(data, sections):
     content_objects = []
     streams = []
     font_object = 3 + len(pages) * 2
+    image_object = font_object + 1
     objects = [b"<< /Type /Catalog /Pages 2 0 R >>", None]
     for index, item in enumerate(pages):
         page_ref = 3 + index
@@ -142,10 +146,16 @@ def build_pdf(data, sections):
         page_objects.append(page_ref)
         content_objects.append(content_ref)
         streams.append(item.render().encode("latin-1", "replace"))
-        objects.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 {font_object} 0 R >> >> /Contents {content_ref} 0 R >>".encode())
+        objects.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 {font_object} 0 R >> /XObject << /Logo {image_object} 0 R >> >> /Contents {content_ref} 0 R >>".encode())
     objects[1] = f"<< /Type /Pages /Kids [{ ' '.join(f'{ref} 0 R' for ref in page_objects) }] /Count {len(pages)} >>".encode()
     objects.extend(b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream) for stream in streams)
     objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    logo_width, logo_height, logo_pixels = _load_favicon_rgb()
+    compressed_logo = zlib.compress(logo_pixels)
+    objects.append(
+        f"<< /Type /XObject /Subtype /Image /Width {logo_width} /Height {logo_height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {len(compressed_logo)} >>\nstream\n".encode()
+        + compressed_logo + b"\nendstream"
+    )
     pdf = bytearray(b"%PDF-1.4\n")
     offsets = [0]
     for index, obj in enumerate(objects, 1):
@@ -156,6 +166,106 @@ def build_pdf(data, sections):
     pdf += b"".join(f"{offset:010d} 00000 n \n".encode() for offset in offsets[1:])
     pdf += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF".encode()
     return bytes(pdf)
+
+
+def _load_favicon_rgb():
+    """Decode the largest embedded image from the ICO favicon."""
+    raw = (Path(__file__).resolve().parent.parent / "static" / "favicon.png").read_bytes()
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return _decode_png_rgb(raw)
+    count = struct.unpack_from("<H", raw, 4)[0]
+    entries = [struct.unpack_from("<BBBBHHII", raw, 6 + index * 16) for index in range(count)]
+    entry = max(entries, key=lambda item: item[0] or 256)
+    image = raw[entry[7]:entry[7] + entry[6]]
+    if image.startswith(b"\x89PNG\r\n\x1a\n"):
+        return _decode_png_rgb(image)
+    width = entry[0] or 256
+    height = entry[1] or 256
+    size, offset = entry[6], entry[7]
+    dib = raw[offset:offset + size]
+    header_size, dib_width, dib_height, planes, bits = struct.unpack_from("<IiiHH", dib, 0)
+    if header_size < 40 or bits != 32:
+        raise ValueError("The Ledger favicon must contain a 32-bit ICO image.")
+    width = abs(dib_width)
+    height = abs(dib_height) // 2
+    pixel_offset = header_size
+    rows = []
+    for y in range(height):
+        source_y = height - 1 - y
+        row = bytearray()
+        for x in range(width):
+            blue, green, red, alpha = dib[pixel_offset + (source_y * width + x) * 4:pixel_offset + (source_y * width + x + 1) * 4]
+            row.extend((red, green, blue))
+        rows.append(bytes(row))
+    # PDF image rows begin at the bottom, unlike the decoded bitmap rows.
+    return width, height, b"".join(reversed(rows))
+
+
+def _decode_png_rgb(raw):
+    """Decode the 8-bit RGB/RGBA PNG variant used inside the favicon."""
+    position = 8
+    width = height = bit_depth = color_type = None
+    compressed = bytearray()
+    while position < len(raw):
+        length = struct.unpack_from(">I", raw, position)[0]
+        kind = raw[position + 4:position + 8]
+        payload = raw[position + 8:position + 8 + length]
+        position += 12 + length
+        if kind == b"IHDR":
+            width, height, bit_depth, color_type, _, _, _ = struct.unpack(">IIBBBBB", payload)
+        elif kind == b"IDAT":
+            compressed.extend(payload)
+        elif kind == b"IEND":
+            break
+    if bit_depth != 8 or color_type not in (2, 6):
+        raise ValueError("Unsupported Ledger favicon PNG format.")
+    channels = 4 if color_type == 6 else 3
+    stride = width * channels
+    decoded = zlib.decompress(bytes(compressed))
+    rows = []
+    previous = bytearray(stride)
+    cursor = 0
+    for _ in range(height):
+        filter_type = decoded[cursor]
+        cursor += 1
+        current = bytearray(decoded[cursor:cursor + stride])
+        cursor += stride
+        for index in range(stride):
+            left = current[index - channels] if index >= channels else 0
+            up = previous[index]
+            upper_left = previous[index - channels] if index >= channels else 0
+            if filter_type == 1:
+                current[index] = (current[index] + left) & 255
+            elif filter_type == 2:
+                current[index] = (current[index] + up) & 255
+            elif filter_type == 3:
+                current[index] = (current[index] + ((left + up) // 2)) & 255
+            elif filter_type == 4:
+                estimate = left + up - upper_left
+                distances = (abs(estimate - left), abs(estimate - up), abs(estimate - upper_left))
+                predictor = (left, up, upper_left)[distances.index(min(distances))]
+                current[index] = (current[index] + predictor) & 255
+            elif filter_type != 0:
+                raise ValueError("Unsupported PNG filter.")
+        filtered_row = bytes(current)
+        if channels == 4:
+            # Composite transparent favicon corners onto the PDF header navy,
+            # matching how the logo appears in the report header.
+            composited = bytearray()
+            for index in range(0, stride, 4):
+                red, green, blue, alpha = current[index:index + 4]
+                composited.extend(
+                    (
+                        (red * alpha + 15 * (255 - alpha)) // 255,
+                        (green * alpha + 42 * (255 - alpha)) // 255,
+                        (blue * alpha + 67 * (255 - alpha)) // 255,
+                    )
+                )
+            current = composited
+        rows.append(bytes(current))
+        previous = bytearray(filtered_row)
+    # Preserve the decoded top-to-bottom order so the favicon is not inverted.
+    return width, height, b"".join(rows)
 
 
 class _PdfPage:
@@ -195,11 +305,16 @@ class _PdfPage:
     def header(self, data, subtitle="Financial Summary"):
         self.rect(0, 0, 612, 792, "white")
         self.rect(0, 710, 612, 82, "navy")
-        self.text(42, 752, "Ledger", 11, "white", True)
-        self.text(42, 728, "Financial Report", 24, "white", True)
+        self.logo(42, 744, 24)
+        self.text(75, 753, "Ledger", 11, "white", True)
+        self.text(42, 720, "Financial Report", 24, "white", True)
         self.text(420, 752, f"{data['start']} to", 9, "white")
         self.text(420, 737, data["end"], 9, "white")
         self.text(42, 682, subtitle, 13, "navy", True)
+
+    def logo(self, x, y, size):
+        """Place the exact browser favicon as a small PDF image."""
+        self.commands.append(f"q {size:.1f} 0 0 {size:.1f} {x:.1f} {y:.1f} cm /Logo Do Q")
 
     def summary(self, data):
         cards = [("Total Income", data["income"], "green"), ("Total Expenses", data["expense"], "coral"), ("Net Cash Flow", data["net"], "blue")]
@@ -272,7 +387,9 @@ class _PdfPage:
         self.text(42, 283 + shift, f"Monthly Contributions With Applicable Room ({data['contribution_room_year']})", 9, "muted")
         rows = data["contribution_monthly"]
         x0, y0, width, height = 65, 105 + shift, 500, 145
-        max_value = _nice_axis_max(max([max(row["tfsa"], row["rrsp"]) for row in rows] + [data["contribution_room"]["tfsa"], data["contribution_room"]["rrsp"], 1]))
+        # The axis represents actual monthly contributions. Room is shown as
+        # context below and must not make small contributions look invisible.
+        max_value = _nice_axis_max(max([max(row["tfsa"], row["rrsp"]) for row in rows] + [1]))
         self._chart_scale(x0, y0, height, max_value)
         slot = width / max(1, len(rows))
         for index, row in enumerate(rows):
@@ -286,8 +403,10 @@ class _PdfPage:
                 self.text(x - 2, y0 + tfsa_height + 4, money(row["tfsa"]), 6, "blue")
             if row["rrsp"]:
                 self.text(x + slot * 0.29, y0 + rrsp_height + 4, money(row["rrsp"]), 6, "violet")
-        self.line(x0, y0 + data["contribution_room"]["tfsa"] / max_value * height, x0 + width, y0 + data["contribution_room"]["tfsa"] / max_value * height, "blue", 0.8)
-        self.line(x0, y0 + data["contribution_room"]["rrsp"] / max_value * height, x0 + width, y0 + data["contribution_room"]["rrsp"] / max_value * height, "violet", 0.8)
+        if data["contribution_room"]["tfsa"] <= max_value:
+            self.line(x0, y0 + data["contribution_room"]["tfsa"] / max_value * height, x0 + width, y0 + data["contribution_room"]["tfsa"] / max_value * height, "blue", 0.8)
+        if data["contribution_room"]["rrsp"] <= max_value:
+            self.line(x0, y0 + data["contribution_room"]["rrsp"] / max_value * height, x0 + width, y0 + data["contribution_room"]["rrsp"] / max_value * height, "violet", 0.8)
         tfsa_total = sum(row["tfsa"] for row in rows)
         rrsp_total = sum(row["rrsp"] for row in rows)
         self.rect(65, 43 + shift, 250, 22, "pale", "line")

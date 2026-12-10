@@ -1,6 +1,8 @@
 """Authentication and password-management route handlers."""
 
 import hashlib
+import hmac
+import logging
 import secrets
 from datetime import timedelta
 from html import escape
@@ -9,8 +11,17 @@ from routes.http import redirect
 from services.auth import password_hash, password_matches, session, utc_naive_now
 from services.categories import ensure_user_categories
 from services.email import send_verification_code
+from config.settings import RESET_PEPPER
 from templates.views import page, render_template
 from utils.formatting import form
+
+
+logger = logging.getLogger(__name__)
+GENERIC_RESET_MESSAGE = "If an account exists for that email, a verification code has been sent. Check your inbox."
+
+
+def _code_digest(code: str) -> str:
+    return hmac.new(RESET_PEPPER.encode(), code.encode(), hashlib.sha256).hexdigest()
 
 
 def _response_page(start, title, template, **values):
@@ -133,35 +144,53 @@ def handle_auth(path: str, method: str, env: dict, start, db, user=None):
             with db() as con:
                 account = con.execute("SELECT id FROM users WHERE email=?", (email,)).fetchone()
                 if not account:
-                    return _forgot_page(start, email, "No account was found with that email.")
+                    return _forgot_page(start, email, message=GENERIC_RESET_MESSAGE, phase="verify")
+                recent_requests = con.execute(
+                    """SELECT COUNT(*) FROM password_reset_requests
+                       WHERE user_id=? AND created_at >= datetime('now', '-1 hour')""",
+                    (account["id"],),
+                ).fetchone()[0]
+                if recent_requests >= 3:
+                    logger.warning("Password reset request limit reached for user_id=%s", account["id"])
+                    return _forgot_page(start, email, message=GENERIC_RESET_MESSAGE, phase="verify")
                 code = f"{secrets.randbelow(1_000_000):06d}"
                 try:
                     send_verification_code(email, code)
-                except Exception as exc:
-                    return _forgot_page(start, email, str(exc))
-                con.execute("DELETE FROM password_reset_requests WHERE user_id=?", (account["id"],))
+                except Exception:
+                    logger.exception("Password reset email delivery failed")
+                    return _forgot_page(start, email, message=GENERIC_RESET_MESSAGE, phase="verify")
                 expires = (utc_naive_now() + timedelta(minutes=10)).isoformat()
                 con.execute(
                     "INSERT INTO password_reset_requests(user_id,code_hash,expires_at) VALUES(?,?,?)",
-                    (account["id"], hashlib.sha256(code.encode()).hexdigest(), expires),
+                    (account["id"], _code_digest(code), expires),
                 )
-            return _forgot_page(start, email, message="Verification code sent. Check your email.", phase="verify")
+            return _forgot_page(start, email, message=GENERIC_RESET_MESSAGE, phase="verify")
 
         if step == "verify":
             code = values.get("code", "").strip()
             with db() as con:
                 request = con.execute(
                     """SELECT r.* FROM password_reset_requests r JOIN users u ON u.id=r.user_id
-                       WHERE u.email=? ORDER BY r.id DESC LIMIT 1""", (email,)
+                       WHERE u.email=? AND r.verified_at IS NULL ORDER BY r.id DESC LIMIT 1""", (email,)
                 ).fetchone()
-                if not request or request["expires_at"] <= utc_naive_now().isoformat() or not secrets.compare_digest(
-                    request["code_hash"], hashlib.sha256(code.encode()).hexdigest()
-                ):
+                valid = bool(request and request["expires_at"] > utc_naive_now().isoformat() and secrets.compare_digest(request["code_hash"], _code_digest(code)))
+                if not valid:
+                    if request:
+                        attempts = request["verification_attempts"] + 1
+                        if attempts >= 5:
+                            con.execute(
+                                "UPDATE password_reset_requests SET verification_attempts=?, verified_at=? WHERE id=?",
+                                (attempts, utc_naive_now().isoformat(), request["id"]),
+                            )
+                        else:
+                            con.execute("UPDATE password_reset_requests SET verification_attempts=? WHERE id=?", (attempts, request["id"]))
                     return _forgot_page(start, email, "That verification code is invalid or expired.", phase="verify")
                 token = secrets.token_urlsafe(32)
                 con.execute(
-                    "UPDATE password_reset_requests SET reset_token_hash=?, reset_token_expires_at=? WHERE id=?",
-                    (hashlib.sha256(token.encode()).hexdigest(), (utc_naive_now() + timedelta(minutes=10)).isoformat(), request["id"]),
+                    """UPDATE password_reset_requests
+                       SET reset_token_hash=?, reset_token_expires_at=?, verified_at=?
+                       WHERE id=?""",
+                    (_code_digest(token), (utc_naive_now() + timedelta(minutes=10)).isoformat(), utc_naive_now().isoformat(), request["id"]),
                 )
             return _forgot_page(start, email, message="Code verified.", phase="password", token=token)
 
@@ -171,8 +200,9 @@ def handle_auth(path: str, method: str, env: dict, start, db, user=None):
             with db() as con:
                 request = con.execute(
                     """SELECT r.*, u.id AS account_id FROM password_reset_requests r JOIN users u ON u.id=r.user_id
-                       WHERE u.email=? AND r.reset_token_hash=? ORDER BY r.id DESC LIMIT 1""",
-                    (email, hashlib.sha256(token.encode()).hexdigest()),
+                       WHERE u.email=? AND r.reset_token_hash=? AND r.verified_at IS NOT NULL
+                       ORDER BY r.id DESC LIMIT 1""",
+                    (email, _code_digest(token)),
                 ).fetchone()
                 if not request or not request["reset_token_expires_at"] or request["reset_token_expires_at"] <= utc_naive_now().isoformat():
                     return _forgot_page(start, email, "Your verification session expired. Request a new code.")

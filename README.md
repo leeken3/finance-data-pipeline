@@ -1,176 +1,177 @@
 # Ledger
 
-A lightweight, locally hosted personal finance tracker built with Python, SQLite, and vanilla HTML/CSS/JavaScript.
+Ledger is a locally hosted personal-finance application built with Python, SQLite, and server-rendered HTML/CSS/JavaScript. It tracks transactions, imports CSV statements, categorizes spending, manages recurring entries, monitors TFSA/RRSP contributions, and creates PDF reports.
 
-Ledger helps you track everyday spending, import credit-card statements, categorize transactions, monitor cash flow, and manage recurring expenses and savings contributions. It is designed to run locally on your own computer, with data stored in a local SQLite database.
+Ledger is designed for a trusted local computer. It is not currently configured as a public multi-user web service.
 
 ## Features
 
-### Transaction tracking
-- Import credit-card and bank transactions from CSV statements.
-- Add income and expenses manually, including cash transactions.
-- Edit, split, and delete transactions.
-- Browse transaction history with filtering and date-based views.
-- Automatically skip duplicate statement transactions.
+- User accounts with hashed passwords and server-side sessions.
+- Login, manual password reset, and email verification-code password recovery.
+- Transaction entry, editing, splitting, filtering, and deletion.
+- CSV imports with common date/amount formats and duplicate protection.
+- Atomic imports: a failed statement import does not leave partial financial data.
+- Import history showing rows seen, added, skipped, and failed imports.
+- Built-in and learned merchant categorization.
+- User-created categories with colors and safe rename/delete handling.
+- Recurring monthly income or expense entries with duplicate-safe generation.
+- Monthly statements and yearly overview dashboards.
+- Reports with selectable reporting periods, PDF preview, charts, savings rate, category breakdown, recurring expenses, and TFSA/RRSP information.
+- Integer-cent monetary storage to avoid floating-point accumulation errors.
+- Local SQLite database backup download and restore with integrity validation.
+- Automatic safety backups before destructive operations and before restore.
+- Ledger favicon and branded PDF report header.
+- Optional local Ollama categorization; no paid AI API is required.
 
-### Automatic categorization
-- Categorize transactions using editable built-in merchant rules.
-- Optionally use a locally installed Ollama model for AI-assisted categorization.
-- Learn from manual category corrections and reuse those preferences on future imports.
-- Normalize merchant descriptions to recognize variations in bank transaction descriptions.
-- Keep learned merchant preferences separate for each user.
-
-### Categories
-- Create, rename, and delete custom categories.
-- Assign individual colors to categories.
-- Keep transaction, recurring-entry, and learned-category references consistent when categories are renamed or deleted.
-
-### Recurring transactions
-- Schedule automatic monthly income or expense entries.
-- Track upcoming and previously generated recurring entries.
-- Edit or delete recurring rules and review their generated history.
-
-### Financial overview
-- Review monthly and yearly income, expenses, and net cash flow.
-- Track spending trends and category breakdowns.
-- Set a monthly expense target.
-- Track TFSA and RRSP contributions, including contribution history by date and institution.
-
-### Local data and user accounts
-- Create an account and maintain user-specific transaction history.
-- Store application data in a local SQLite database.
-- Keep merchant-category learning scoped to each user.
-- No external database server or paid AI API is required.
-
-## Getting started
-
-### Requirements
+## Requirements
 
 - Python 3.10 or newer.
 - Git.
 - Windows, macOS, or Linux.
+- A modern browser.
 
-Ollama is optional. It is only needed if you want local AI-assisted transaction categorization.
+Ledger has no required third-party runtime packages. SQLite, HTTP serving, SMTP support, and PDF generation use Python's standard library. `pytest` is needed only for tests.
 
-### 1. Clone the repository
+## Fork and run Ledger locally
+
+### 1. Fork and clone
+
+Fork the repository on GitHub, then clone your fork:
 
 ```bash
-git clone https://github.com/leeken3/finance-data-pipeline.git
+git clone https://github.com/YOUR_USERNAME/finance-data-pipeline.git
 cd finance-data-pipeline
 ```
 
-If you forked the repository, use your fork's clone URL instead.
+If you are cloning the original repository directly, replace the URL with its repository URL.
 
 ### 2. Create a virtual environment
 
-**Windows PowerShell:**
+Windows PowerShell:
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 ```
 
-If PowerShell blocks activation, you can skip activation and use the virtual environment's Python executable directly.
+If PowerShell prevents activation, use the virtual-environment executable directly:
 
-**macOS / Linux:**
+```powershell
+.\.venv\Scripts\python.exe app.py
+```
+
+macOS/Linux:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 ```
 
-### 3. Install dependencies
+### 3. Install test tooling
 
-There are currently no third-party runtime dependencies. Ledger uses Python's standard library, including its built-in SQLite and HTTP modules.
-
-No `pip install` step is required to run the application.
-
-To run the automated test suite, install pytest:
+No package installation is required to run Ledger. To run the test suite, install pytest:
 
 ```bash
 python -m pip install pytest
 ```
 
-### 4. Start Ledger
+### 4. Configure optional environment variables
 
-**Windows PowerShell:**
+Copy `.env.example` to `.env` if you want to configure SMTP password recovery or Ollama:
 
-```powershell
-python app.py
-```
-
-Or, without activating the virtual environment:
+Windows PowerShell:
 
 ```powershell
-.\.venv\Scripts\python.exe app.py
+Copy-Item .env.example .env
 ```
 
-**macOS / Linux:**
+macOS/Linux:
+
+```bash
+cp .env.example .env
+```
+
+Never commit `.env`. It may contain SMTP credentials or other secrets.
+
+### 5. Start the application
+
+All platforms:
 
 ```bash
 python app.py
 ```
 
-Open the application in your browser:
+On Windows, the included launcher can also start Ledger and open the browser:
 
-[http://127.0.0.1:8000](http://127.0.0.1:8000)
+```powershell
+expenses run
+```
 
-Create an account to get started.
+The launcher is `expenses.cmd`. Run it from the project directory, or add the project directory to your Windows `PATH` if you want `expenses run` to work from another directory.
 
-The database is initialized automatically when the application starts. Your local data is stored at:
+Open:
+
+```text
+http://127.0.0.1:8000
+```
+
+The database schema is created automatically on startup. Stop Ledger with `Ctrl+C`.
+
+## Local data locations
+
+The application database is created at:
 
 ```text
 data/expense_tracker.db
 ```
 
-Stop the application with `Ctrl + C` in the terminal.
+Automatic safety backups are stored under:
 
-## Optional: Local AI categorization with Ollama
-
-Ledger can use [Ollama](https://ollama.com/) to categorize transactions that aren't recognized by existing merchant rules.
-
-The default configuration uses the lightweight `llama3.2:1b` model.
-
-### 1. Install Ollama
-
-Download and install Ollama from:
-
-https://ollama.com/download
-
-### 2. Download the model
-
-```bash
-ollama pull llama3.2:1b
+```text
+data/backups/
 ```
 
-### 3. Start Ollama
+These files are intentionally ignored by Git. Do not commit personal financial data or database backups to a public repository.
 
-```bash
-ollama serve
-```
+## Environment variables
 
-Depending on your operating system and installation, Ollama may already be running in the background.
+The application reads `.env` from the project root. All settings are optional unless you want the related feature.
 
-### 4. Import transactions
-
-Start Ledger and import a CSV statement. Unknown merchants can be sent to your local Ollama model for categorization.
-
-**Privacy:** The Ollama integration sends merchant descriptions to the local Ollama service. It does not require a third-party AI API key. If Ollama is unavailable, Ledger falls back to its built-in merchant rules and continues processing the import.
-
-### Ollama configuration
-
-The following environment variables can override the default Ollama settings:
+### Ollama
 
 | Variable | Default |
 |---|---|
 | `LEDGER_OLLAMA_URL` | `http://127.0.0.1:11434/api/generate` |
 | `LEDGER_OLLAMA_MODEL` | `llama3.2:1b` |
 
-## CSV import format
+### Password recovery SMTP
 
-Ledger accepts CSV statements using common transaction fields and aliases.
+| Variable | Example |
+|---|---|
+| `LEDGER_SMTP_HOST` | `smtp.gmail.com` |
+| `LEDGER_SMTP_PORT` | `587` |
+| `LEDGER_SMTP_USERNAME` | `your-account@gmail.com` |
+| `LEDGER_SMTP_PASSWORD` | SMTP password or provider app password |
+| `LEDGER_SMTP_FROM` | `your-account@gmail.com` |
+| `LEDGER_RESET_PEPPER` | long random private secret |
 
-A basic example:
+For Gmail, enable two-step verification and create a Gmail App Password. Use the App Password in `LEDGER_SMTP_PASSWORD`; do not use your regular Gmail password. The recipient can use any email provider.
+
+Password recovery works as follows:
+
+1. The user enters an email address.
+2. If an account exists, Ledger sends a six-digit code.
+3. The code expires after 10 minutes and is limited to five attempts.
+4. Reset requests are limited to three per account per hour.
+5. After verification, the user chooses a new password.
+
+The application returns generic responses for unknown accounts and does not display raw SMTP errors.
+
+## CSV imports
+
+Ledger accepts comma-, semicolon-, and tab-separated CSV files with common aliases for date, description, amount, debit, credit, and transaction type columns.
+
+Example:
 
 ```csv
 date,description,amount
@@ -179,71 +180,112 @@ date,description,amount
 2026-11-03,PAYROLL DEPOSIT,2500.00
 ```
 
-The importer supports:
-- Comma, semicolon, and tab-separated files.
-- Common date formats, including `YYYY-MM-DD`, `MM/DD/YYYY`, and `21-Nov-26`.
-- Common amount formats, including currency symbols, thousands separators, parentheses for negative amounts, and trailing minus signs.
-- Duplicate transaction detection.
+Supported behavior includes:
 
-The importer recognizes common alternatives to `date`, `description`, and `amount`. If a particular bank's export format does not import correctly, its column names and formatting may need to be mapped.
+- ISO, North American, and common bank date formats.
+- Currency symbols, thousands separators, parentheses, and trailing minus signs.
+- Negative purchases in amount-only CSV files.
+- Explicit credit, payment, and refund classification.
+- Duplicate statement protection.
+- Import history and row-level counts.
 
-## Running tests
+Review the import result and import history after uploading a statement. Keep original statements separately if you need to audit a bank account later.
 
-From the project root, with the virtual environment activated:
+## Reports and PDF export
+
+Open the **Reports** tab from the dashboard to:
+
+- Select this month, last month, year to date, last year, or a custom period.
+- Include or exclude summary, monthly cash flow, category breakdown, recurring expenses, and TFSA/RRSP sections.
+- Preview the selected sections before generating the PDF.
+- Download a branded PDF containing charts and period totals.
+
+Monthly cash-flow charts use income and expenses by month. Contribution charts use actual deposit dates for monthly activity. RRSP tax-year attribution is displayed separately because an RRSP deposit date and tax year can differ.
+
+## Backup and restore
+
+The **Backup** page provides:
+
+- A downloadable SQLite database backup.
+- Restore from a previously downloaded backup.
+- Automatic safety backup before restore and destructive actions.
+- SQLite integrity validation before replacement.
+
+Backups are full local-database backups. They include every profile, session, transaction, contribution, category, and setting on that Ledger installation. Restore replaces the entire live database, so use this feature only on a trusted local computer and keep an additional copy of important backups.
+
+The backup endpoints accept local loopback requests by default and are not intended for public hosting.
+
+## Optional Ollama categorization
+
+1. Install [Ollama](https://ollama.com/download).
+2. Download the default model:
 
 ```bash
-python -m pytest
+ollama pull llama3.2:1b
 ```
+
+3. Start Ollama if it is not already running:
+
+```bash
+ollama serve
+```
+
+Ledger sends merchant descriptions only to the local Ollama service. If Ollama is unavailable, built-in rules and learned categories continue to work.
+
+## Run tests
+
+From the project root:
+
+```bash
+python -m pytest -q
+```
+
+The test suite covers authentication, account isolation, transaction edits/deletes, recurring-entry idempotency, CSV classification, report calculations, refunds, backups, foreign-key enforcement, password recovery, and PDF/favicon handling.
 
 ## Project structure
 
 ```text
 finance-data-pipeline/
-│
-├── app.py                  # Application entry point and request routing
-├── database.py             # SQLite connection and schema initialization
-│
+├── app.py                  Application entry point and request routing
+├── database.py             SQLite schema, migrations, and connections
 ├── config/
-│   ├── settings.py         # Application and environment settings
-│   └── merchant_rules.py   # Editable built-in merchant categorization rules
-│
-├── routes/                 # HTTP request handlers
+│   ├── settings.py         Environment-backed configuration
+│   └── merchant_rules.py   Built-in categorization rules
+├── routes/                 HTTP route handlers
+│   ├── auth.py             Login and password recovery
+│   ├── backups.py          Backup and restore
+│   ├── imports.py          CSV imports
+│   ├── reports.py          Reports, previews, and PDF generation
+│   └── transactions.py     Transactions, recurring entries, and contributions
+├── services/               Business logic
 │   ├── auth.py
-│   ├── categories.py
-│   ├── dashboard.py
-│   ├── imports.py
-│   ├── transactions.py
-│   └── ...
-│
-├── services/               # Application and business logic
-│   ├── auth.py
-│   ├── categories.py
-│   ├── dashboard.py
-│   ├── transactions.py
-│   └── ...
-│
-├── templates/              # HTML templates and reusable fragments
+│   ├── backups.py
+│   ├── email.py
+│   ├── finance.py          Central financial calculations
+│   ├── reports.py
+│   └── transactions.py
+├── templates/              Server-rendered HTML templates
 ├── static/
-│   ├── css/                # Stylesheets
-│   └── js/                 # Browser-side interactions
-│
-├── utils/                  # Shared formatting and date utilities
-├── tests/                  # Automated tests
-│
-├── data/                   # Local SQLite database (created automatically)
-├── .gitignore
-├── requirements.txt
+│   ├── css/                Stylesheets
+│   ├── js/                 Browser interactions
+│   └── favicon.png         Shared Ledger browser/header/PDF artwork
+├── tests/                  Automated tests
+├── data/                   Local database and ignored backups
+├── .env.example            Safe configuration template
+├── expenses.cmd            Windows launcher
 └── README.md
 ```
 
-## Data and security notes
+## Security and deployment notes
 
-- Ledger is currently intended for local, personal use.
-- The application binds to `127.0.0.1:8000`, so it is not configured as a public-facing production service.
-- Your SQLite database is stored locally and should be backed up if you want to preserve your financial history.
-- Do not commit `.env` files, database files, passwords, API keys, or other personal financial information to GitHub.
-- If you fork this repository, your local database and imported transactions are separate from the original repository.
+- Ledger is intended for local personal use.
+- The default server binds to `127.0.0.1:8000`.
+- Passwords are hashed and never stored in plaintext.
+- Sessions are stored server-side and invalidated on logout or password changes.
+- Financial calculations use integer cents.
+- Do not expose the application publicly without adding production authentication, HTTPS, CSRF protection, secure cookie settings, rate limiting, and a proper per-user backup/export model.
+- Never commit `.env`, database files, backups, SMTP passwords, reset peppers, or personal CSV statements.
 
 ## License
 
-See the repository's license file for usage and redistribution terms.
+See the repository license file for usage and redistribution terms.

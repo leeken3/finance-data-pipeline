@@ -145,6 +145,8 @@ CREATE TABLE IF NOT EXISTS password_reset_requests (
     expires_at TEXT NOT NULL,
     reset_token_hash TEXT,
     reset_token_expires_at TEXT,
+    verification_attempts INTEGER NOT NULL DEFAULT 0,
+    verified_at TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
@@ -217,3 +219,14 @@ def initialize(db_path: Path) -> None:
             con.execute(
                 "ALTER TABLE transactions ADD COLUMN transaction_type TEXT NOT NULL DEFAULT 'normal'"
             )
+
+        reset_columns = {
+            row["name"]
+            for row in con.execute("PRAGMA table_info(password_reset_requests)").fetchall()
+        }
+        if "verification_attempts" not in reset_columns:
+            con.execute(
+                "ALTER TABLE password_reset_requests ADD COLUMN verification_attempts INTEGER NOT NULL DEFAULT 0"
+            )
+        if "verified_at" not in reset_columns:
+            con.execute("ALTER TABLE password_reset_requests ADD COLUMN verified_at TEXT")
